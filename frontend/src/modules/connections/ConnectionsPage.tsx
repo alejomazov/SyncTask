@@ -19,6 +19,14 @@ const RESULT_MESSAGES: Record<string, { text: string; ok: boolean }> = {
   error: { text: 'No se pudo conectar la cuenta de Google. Inténtalo nuevamente.', ok: false },
 }
 
+/** Permissions the account was connected without; one authorization grants all of them. */
+function missingPermissions(account: ConnectedAccount): string[] {
+  const missing = []
+  if (!account.mail_enabled) missing.push('de correo')
+  if (!account.calendar_write_enabled) missing.push('para crear eventos')
+  return missing
+}
+
 export default function ConnectionsPage() {
   const [searchParams, setSearchParams] = useSearchParams()
   const [accounts, setAccounts] = useState<ConnectedAccount[] | null>(null)
@@ -84,8 +92,9 @@ export default function ConnectionsPage() {
     <>
       <h1>Cuentas conectadas</h1>
       <p className="muted">
-        Conecta tus cuentas para ver tu agenda y tus correos en el panel. SyncTask solo solicita
-        permiso de lectura del calendario y del correo, y nunca conoce tu contraseña.
+        Conecta tus cuentas para ver tu agenda y tus correos en el panel. SyncTask solicita permiso
+        para leer tu calendario y tu correo y para crear eventos en tu calendario, y nunca conoce tu
+        contraseña.
       </p>
 
       <div className="toolbar">
@@ -128,12 +137,13 @@ export default function ConnectionsPage() {
                   >
                     {STATUS_LABELS[account.status]}
                   </span>
-                  {account.status === 'active' && !account.mail_enabled && (
-                    <>
-                      {' '}
-                      <span className="badge badge-off">Falta permiso de correo</span>
-                    </>
-                  )}
+                  {account.status === 'active' &&
+                    missingPermissions(account).map((permission) => (
+                      <span key={permission}>
+                        {' '}
+                        <span className="badge badge-off">Falta permiso {permission}</span>
+                      </span>
+                    ))}
                 </td>
                 <td className="cell-actions">
                   {account.status === 'needs_reauth' ? (
@@ -141,9 +151,11 @@ export default function ConnectionsPage() {
                       Reconectar
                     </button>
                   ) : (
-                    !account.mail_enabled && (
+                    missingPermissions(account).length > 0 && (
                       <button type="button" disabled={busy} onClick={() => void connectGoogle()}>
-                        Dar permiso de correo
+                        {missingPermissions(account).length > 1
+                          ? 'Dar permisos que faltan'
+                          : `Dar permiso ${missingPermissions(account)[0]}`}
                       </button>
                     )
                   )}{' '}

@@ -18,6 +18,7 @@ const ACTION_LABELS: Record<string, string> = {
   'connection.connected': 'Cuenta externa conectada',
   'connection.failed': 'Conexión de cuenta fallida',
   'connection.disconnected': 'Cuenta externa desconectada',
+  'calendar.event_created': 'Evento de calendario creado',
   'task.created': 'Tarea creada',
   'task.updated': 'Tarea editada',
   'task.completed': 'Tarea completada',

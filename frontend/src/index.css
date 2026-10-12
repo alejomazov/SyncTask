@@ -790,6 +790,47 @@ a:focus-visible {
   font-size: 1.15rem;
 }
 
+.panel-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.panel-heading h2 {
+  margin: 0;
+}
+
+.event-form {
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-small);
+}
+
+.event-form-check {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.9rem;
+}
+
+.event-form-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.event-form-fields label {
+  display: flex;
+  flex: 1 1 11rem;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
 .agenda-day h3 {
   margin: 1.2rem 0 0.4rem;
   font-size: 0.95rem;
@@ -835,6 +876,7 @@ a:focus-visible {
 }
 
 .task-form input,
+.task-form select,
 .task-form textarea {
   padding: 0.55rem 0.7rem;
   border: 1px solid var(--color-border);

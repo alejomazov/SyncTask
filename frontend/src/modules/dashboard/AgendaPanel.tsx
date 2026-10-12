@@ -1,8 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { calendarService } from '../../services/calendarService'
-import type { CalendarEvent, CalendarEventsResponse } from '../../types/calendar'
+import type {
+  CalendarEvent,
+  CalendarEventInput,
+  CalendarEventsResponse,
+} from '../../types/calendar'
+import EventForm from './EventForm'
 
 const DAYS_AHEAD = 7
 
@@ -43,33 +48,97 @@ function timeRange(event: CalendarEvent): string {
   return `${timeFormat.format(new Date(event.start))} – ${timeFormat.format(new Date(event.end))}`
 }
 
+/** Whether the event starts within the days listed in the panel. */
+function isWithinRange(event: CalendarEvent): boolean {
+  const from = new Date()
+  from.setHours(0, 0, 0, 0)
+  const to = new Date(from)
+  to.setDate(to.getDate() + DAYS_AHEAD)
+  const start = startDate(event)
+  return start >= from && start < to
+}
+
 export default function AgendaPanel() {
   const [data, setData] = useState<CalendarEventsResponse | null>(null)
   const [failed, setFailed] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [created, setCreated] = useState<CalendarEvent | null>(null)
 
-  useEffect(() => {
-    let cancelled = false
+  const load = useCallback(async () => {
     const from = new Date()
     from.setHours(0, 0, 0, 0)
     const to = new Date(from)
     to.setDate(to.getDate() + DAYS_AHEAD)
-
-    calendarService
-      .listEvents(from, to)
-      .then((result) => {
-        if (!cancelled) setData(result)
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true)
-      })
-    return () => {
-      cancelled = true
+    try {
+      setData(await calendarService.listEvents(from, to))
+      setFailed(false)
+    } catch {
+      setFailed(true)
     }
   }, [])
 
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function createEvent(input: CalendarEventInput) {
+    const event = await calendarService.createEvent(input)
+    setCreating(false)
+    setCreated(event)
+    await load()
+  }
+
+  const activeAccounts = data?.accounts.filter((account) => account.status === 'active') ?? []
+  const writableAccounts = activeAccounts.filter((account) => account.write_enabled)
+
   return (
     <section className="panel">
-      <h2>Próximos {DAYS_AHEAD} días</h2>
+      <div className="panel-heading">
+        <h2>Próximos {DAYS_AHEAD} días</h2>
+        {writableAccounts.length > 0 && !creating && (
+          <button
+            type="button"
+            onClick={() => {
+              setCreated(null)
+              setCreating(true)
+            }}
+          >
+            Nuevo evento
+          </button>
+        )}
+      </div>
+
+      {activeAccounts.length > 0 && writableAccounts.length === 0 && (
+        <p className="notice">
+          Para crear eventos desde SyncTask falta un permiso.{' '}
+          <Link to="/connections">Dalo en Conexiones</Link>.
+        </p>
+      )}
+
+      {creating && (
+        <EventForm
+          accounts={writableAccounts}
+          onSubmit={createEvent}
+          onCancel={() => setCreating(false)}
+        />
+      )}
+
+      {created && (
+        <p className="form-success" role="status">
+          Se creó «{created.title}» en el calendario de {created.account_email}.
+          {isWithinRange(created)
+            ? ''
+            : ' Queda fuera de los próximos días que muestra esta lista.'}
+          {created.html_link && (
+            <>
+              {' '}
+              <a href={created.html_link} target="_blank" rel="noreferrer">
+                Abrir en Google Calendar
+              </a>
+            </>
+          )}
+        </p>
+      )}
 
       {failed && (
         <p className="form-error" role="alert">
