@@ -5,7 +5,7 @@ import Icon, { type IconName } from '../components/Icon'
 import { useAuth } from '../modules/auth/useAuth'
 import { connectionsService } from '../services/connectionsService'
 import { mailService } from '../services/mailService'
-import type { MailMessagesResponse } from '../types/mail'
+import type { MailUnreadSummary } from '../types/mail'
 import { UNREAD_LIMIT, unreadLabel, type LayoutContext } from './layoutContext'
 
 const NAV: { to: string; label: string; icon: IconName }[] = [
@@ -27,13 +27,13 @@ function initials(name: string): string {
 
 export default function AppLayout() {
   const { user, logout } = useAuth()
-  const [unread, setUnread] = useState<MailMessagesResponse | null>(null)
+  const [unread, setUnread] = useState<MailUnreadSummary | null>(null)
   const [accountCount, setAccountCount] = useState<number | null>(null)
 
   useEffect(() => {
     let cancelled = false
     mailService
-      .listMessages(UNREAD_LIMIT, true)
+      .unreadSummary(UNREAD_LIMIT)
       .then((result) => {
         if (!cancelled) setUnread(result)
       })
@@ -49,7 +49,7 @@ export default function AppLayout() {
     }
   }, [])
 
-  const unreadCount = unread?.messages.length ?? 0
+  const unreadCount = unread?.count ?? 0
   const items = user?.role === 'admin' ? [...NAV, ADMIN_ITEM] : NAV
 
   return (

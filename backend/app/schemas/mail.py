@@ -37,6 +37,15 @@ class MailAccountResult(BaseModel):
     error: str | None
 
 
+class MailUnreadSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    # Capped at the requested limit.
+    count: int
+    latest: MailMessageRead | None
+    accounts: list[MailAccountResult]
+
+
 class MailMessagesResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -1,13 +1,13 @@
 import { useOutletContext } from 'react-router-dom'
 
-import type { MailMessagesResponse } from '../types/mail'
+import type { MailUnreadSummary } from '../types/mail'
 
 /** Largest number of unread messages counted; beyond it the count shows a plus sign. */
 export const UNREAD_LIMIT = 25
 
 export interface LayoutContext {
-  /** Unread inbox messages; null while loading or when they could not be read. */
-  unread: MailMessagesResponse | null
+  /** Unread inbox count and newest message; null while loading or when it could not be read. */
+  unread: MailUnreadSummary | null
 }
 
 export function useLayoutContext() {

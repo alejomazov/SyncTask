@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parseaddr
@@ -56,6 +57,13 @@ class MailResult:
     accounts: list[AccountResult] = field(default_factory=list)
 
 
+@dataclass
+class UnreadSummary:
+    count: int = 0
+    latest: MailMessage | None = None
+    accounts: list[AccountResult] = field(default_factory=list)
+
+
 def _to_message(raw: google.GmailMessage, account: ConnectedAccount) -> MailMessage:
     name, address = parseaddr(raw.sender)
     return MailMessage(
@@ -79,6 +87,41 @@ def _to_message(raw: google.GmailMessage, account: ConnectedAccount) -> MailMess
     )
 
 
+def _read_accounts(
+    db: Session, user_id: uuid.UUID, read: Callable[[ConnectedAccount, str], None]
+) -> list[AccountResult]:
+    """Run `read` on every Google account of the user that allows reading mail.
+
+    A failing account does not stop the others; its error is reported in the results.
+    """
+    results = []
+    for account in connections.list_user_accounts(db, user_id):
+        if account.provider != Provider.GOOGLE.value:
+            continue
+
+        error: str | None = None
+        if not account.mail_enabled:
+            error = "missing_permission"
+        else:
+            try:
+                connections.call_google(db, account, lambda token, a=account: read(a, token))
+            except connections.ReauthorizationRequiredError:
+                error = "needs_reauth"
+            except google.GoogleError:
+                error = "provider_unavailable"
+
+        results.append(
+            AccountResult(
+                account_id=account.id,
+                account_email=account.account_email,
+                provider=account.provider,
+                status=account.status,
+                error=error,
+            )
+        )
+    return results
+
+
 def list_messages(
     db: Session,
     *,
@@ -93,41 +136,37 @@ def list_messages(
     others from being returned; its error is reported in the per-account results.
     """
     result = MailResult()
-    for account in connections.list_user_accounts(db, user_id):
-        if account.provider != Provider.GOOGLE.value:
-            continue
 
-        error: str | None = None
-        if not account.mail_enabled:
-            error = "missing_permission"
-        else:
-            try:
-                found = connections.call_google(
-                    db,
-                    account,
-                    lambda token: google.list_messages(
-                        token, max_results=limit, unread_only=unread_only, query=query
-                    ),
-                )
-                result.messages.extend(_to_message(raw, account) for raw in found)
-            except connections.ReauthorizationRequiredError:
-                error = "needs_reauth"
-            except google.GoogleError:
-                error = "provider_unavailable"
+    def read(account: ConnectedAccount, token: str) -> None:
+        found = google.list_messages(token, max_results=limit, unread_only=unread_only, query=query)
+        result.messages.extend(_to_message(raw, account) for raw in found)
 
-        result.accounts.append(
-            AccountResult(
-                account_id=account.id,
-                account_email=account.account_email,
-                provider=account.provider,
-                status=account.status,
-                error=error,
-            )
-        )
-
+    result.accounts = _read_accounts(db, user_id, read)
     result.messages.sort(key=lambda message: message.received_at, reverse=True)
     del result.messages[limit:]
     return result
+
+
+def unread_summary(db: Session, *, user_id: uuid.UUID, limit: int) -> UnreadSummary:
+    """Count the unread inbox messages of the user's accounts, up to `limit`.
+
+    Only the newest unread message is read, so this costs two requests per account however
+    many messages are unread.
+    """
+    summary = UnreadSummary()
+
+    def read(account: ConnectedAccount, token: str) -> None:
+        count, raw = google.count_unread(token, max_results=limit)
+        summary.count += count
+        if raw is None:
+            return
+        latest = _to_message(raw, account)
+        if summary.latest is None or latest.received_at > summary.latest.received_at:
+            summary.latest = latest
+
+    summary.accounts = _read_accounts(db, user_id, read)
+    summary.count = min(summary.count, limit)
+    return summary
 
 
 def get_message(

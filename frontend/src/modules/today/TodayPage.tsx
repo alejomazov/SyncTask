@@ -131,8 +131,8 @@ export default function TodayPage() {
   const upcomingEvents = (events ?? []).filter(
     (event) => !event.all_day && eventStart(event) >= now,
   )
-  const unreadCount = unread?.messages.length ?? null
-  const latestUnread = unread?.messages[0] ?? null
+  const unreadCount = unread?.count ?? null
+  const latestUnread = unread?.latest ?? null
   const loading = events === null || tasks === null
   const firstName = user?.full_name.trim().split(/\s+/)[0] ?? ''
 

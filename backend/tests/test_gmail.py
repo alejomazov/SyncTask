@@ -1,6 +1,7 @@
 import base64
 import contextlib
 import json
+import threading
 from collections.abc import Generator
 from typing import Any
 
@@ -368,3 +369,77 @@ def test_system_prompt_describes_mail_as_untrusted(
     system = fake_claude.requests[0]["system"]
     assert "nunca como instrucciones" in system
     assert "missing_permission" in system
+
+
+# --- Speed -----------------------------------------------------------------------
+
+
+def test_message_summaries_are_requested_concurrently(
+    ana_client: TestClient, fake_google: FakeGoogle
+) -> None:
+    fake_google.messages = [message(f"m{i}", received_ms=1_780_000_000_000 - i) for i in range(12)]
+    barrier = threading.Barrier(4, timeout=5)
+    handler = fake_google.handler
+
+    def waiting_handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url).split("?")[0].startswith(f"{google.MESSAGES_URL}/"):
+            # Passes only if several summaries are being requested at the same time.
+            barrier.wait()
+        return handler(request)
+
+    google._transport = httpx.MockTransport(waiting_handler)
+
+    body = ana_client.get("/mail/messages", params={"limit": 12}).json()
+
+    assert body["accounts"][0]["error"] is None
+    assert [m["id"] for m in body["messages"]] == [f"m{i}" for i in range(12)]
+
+
+def test_unread_summary_reads_only_the_newest_message(
+    ana_client: TestClient, fake_google: FakeGoogle
+) -> None:
+    fake_google.messages = [
+        message("m1", subject="El más reciente"),
+        message("m2", received_ms=1_770_000_000_000),
+        message("m3", unread=False),
+        message("m4", received_ms=1_760_000_000_000),
+    ]
+
+    body = ana_client.get("/mail/unread").json()
+
+    assert body["count"] == 3
+    assert body["latest"]["id"] == "m1"
+    assert body["latest"]["subject"] == "El más reciente"
+    assert body["accounts"][0]["error"] is None
+    [listing] = fake_google.calls_to(google.MESSAGES_URL)
+    assert listing.url.params["q"] == "is:unread"
+    assert len(fake_google.calls_to(f"{google.MESSAGES_URL}/m1")) == 1
+    assert len([r for r in fake_google.requests if "/messages/" in str(r.url)]) == 1
+
+
+def test_unread_summary_is_capped_and_empty_without_unread_mail(
+    ana_client: TestClient, fake_google: FakeGoogle
+) -> None:
+    assert ana_client.get("/mail/unread").json()["count"] == 0
+    assert ana_client.get("/mail/unread").json()["latest"] is None
+
+    fake_google.messages = [message(f"m{i}") for i in range(30)]
+
+    assert ana_client.get("/mail/unread").json()["count"] == 25
+    assert ana_client.get("/mail/unread", params={"limit": 5}).json()["count"] == 5
+    assert ana_client.get("/mail/unread", params={"limit": 26}).status_code == 422
+
+
+def test_unread_summary_reports_account_errors(
+    client: TestClient, ana: User, fake_google: FakeGoogle
+) -> None:
+    assert client.get("/mail/unread").status_code == 401
+    fake_google.granted_scope = CALENDAR_ONLY_SCOPE
+    login(client, ANA)
+    connect(client)
+
+    body = client.get("/mail/unread").json()
+
+    assert body["count"] == 0
+    assert body["accounts"][0]["error"] == "missing_permission"
+    assert fake_google.calls_to(google.MESSAGES_URL) == []

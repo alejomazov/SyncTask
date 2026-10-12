@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.integrations.google.client import GoogleError
 from app.modules.auth.dependencies import CurrentUser
-from app.schemas.mail import MailMessageDetail, MailMessagesResponse
+from app.schemas.mail import MailMessageDetail, MailMessagesResponse, MailUnreadSummary
 from app.services import mail
 from app.services.connections import ReauthorizationRequiredError
 
@@ -27,6 +27,15 @@ def list_messages(
     unread: bool = False,
 ) -> mail.MailResult:
     return mail.list_messages(db, user_id=user.id, limit=limit, unread_only=unread)
+
+
+@router.get("/unread", response_model=MailUnreadSummary)
+def unread_summary(
+    db: DbSession,
+    user: CurrentUser,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = MAX_LIMIT,
+) -> mail.UnreadSummary:
+    return mail.unread_summary(db, user_id=user.id, limit=limit)
 
 
 @router.get("/messages/{account_id}/{message_id}", response_model=MailMessageDetail)

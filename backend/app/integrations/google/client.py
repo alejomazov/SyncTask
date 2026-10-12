@@ -3,6 +3,7 @@
 import base64
 import binascii
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
@@ -34,6 +35,8 @@ SCOPES = [
 _TIMEOUT_SECONDS = 10
 _MAX_EVENT_PAGES = 5
 _MAX_BODY_CHARS = 15_000
+# Gmail lists only ids; the summary of each message is a request of its own.
+_MESSAGE_WORKERS = 8
 _SUMMARY_HEADERS = ["From", "To", "Subject"]
 
 logger = logging.getLogger(__name__)
@@ -314,6 +317,25 @@ def _to_message(raw: dict, *, with_body: bool) -> GmailMessage:
     )
 
 
+def _list_message_ids(client: httpx.Client, access_token: str, params: dict[str, Any]) -> list[str]:
+    listing = _get(client, MESSAGES_URL, access_token, params)
+    return [item["id"] for item in listing.get("messages", [])]
+
+
+def _get_summary(client: httpx.Client, access_token: str, message_id: str) -> GmailMessage | None:
+    try:
+        raw = _get(
+            client,
+            f"{MESSAGES_URL}/{message_id}",
+            access_token,
+            {"format": "metadata", "metadataHeaders": _SUMMARY_HEADERS},
+        )
+    except GoogleNotFoundError:
+        # Deleted between the listing and the read.
+        return None
+    return _to_message(raw, with_body=False)
+
+
 def list_messages(
     access_token: str, *, max_results: int, unread_only: bool = False, query: str | None = None
 ) -> list[GmailMessage]:
@@ -323,21 +345,22 @@ def list_messages(
     if search:
         params["q"] = search
     with _client() as client:
-        listing = _get(client, MESSAGES_URL, access_token, params)
-        messages = []
-        for item in listing.get("messages", []):
-            try:
-                raw = _get(
-                    client,
-                    f"{MESSAGES_URL}/{item['id']}",
-                    access_token,
-                    {"format": "metadata", "metadataHeaders": _SUMMARY_HEADERS},
-                )
-            except GoogleNotFoundError:
-                # Deleted between the listing and the read.
-                continue
-            messages.append(_to_message(raw, with_body=False))
-    return messages
+        ids = _list_message_ids(client, access_token, params)
+        if not ids:
+            return []
+        # One after another, these requests made the inbox take several seconds to load.
+        with ThreadPoolExecutor(max_workers=min(_MESSAGE_WORKERS, len(ids))) as pool:
+            found = list(pool.map(lambda i: _get_summary(client, access_token, i), ids))
+    return [message for message in found if message is not None]
+
+
+def count_unread(access_token: str, *, max_results: int) -> tuple[int, GmailMessage | None]:
+    """Count the unread messages of the inbox, up to `max_results`, and read the newest one."""
+    params = {"labelIds": "INBOX", "maxResults": max_results, "q": "is:unread"}
+    with _client() as client:
+        ids = _list_message_ids(client, access_token, params)
+        latest = _get_summary(client, access_token, ids[0]) if ids else None
+    return len(ids), latest
 
 
 def get_message(access_token: str, message_id: str) -> GmailMessage:
