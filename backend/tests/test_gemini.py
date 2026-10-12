@@ -278,6 +278,7 @@ def test_request_sent_to_gemini(chat: TestClient, fake_gemini: FakeGemini) -> No
         "get_calendar_events",
         "list_emails",
         "get_email",
+        "create_calendar_event",
         "create_task",
         "update_task",
         "set_task_status",

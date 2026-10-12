@@ -3,7 +3,16 @@
 import uuid
 from typing import Annotated, Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    StringConstraints,
+    model_validator,
+)
+
+from app.schemas.calendar import EventFields
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -38,6 +47,11 @@ class ListEmailsInput(_ToolInput):
 class GetEmailInput(_ToolInput):
     account_id: uuid.UUID
     message_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+
+
+class CreateCalendarEventInput(EventFields, _ToolInput):
+    # Email of the connected account; may be null when a single one can create events.
+    account: EmailStr | None
 
 
 class CreateTaskInput(_ToolInput):
@@ -78,6 +92,7 @@ INPUT_MODELS: dict[str, type[_ToolInput]] = {
     "get_calendar_events": GetCalendarEventsInput,
     "list_emails": ListEmailsInput,
     "get_email": GetEmailInput,
+    "create_calendar_event": CreateCalendarEventInput,
     "create_task": CreateTaskInput,
     "update_task": UpdateTaskInput,
     "set_task_status": SetTaskStatusInput,
@@ -94,6 +109,7 @@ ALWAYS_CONFIRM_TOOLS = frozenset({"delete_task"})
 
 _NULLABLE_STRING = {"anyOf": [{"type": "string"}, {"type": "null"}]}
 _ISO_HINT = "ISO 8601 date-time with UTC offset, for example 2026-10-20T15:00:00-03:00."
+_DATE_HINT = "ISO 8601 date, for example 2026-10-20."
 
 
 def _tool(name: str, description: str, properties: dict[str, Any]) -> dict[str, Any]:
@@ -120,7 +136,8 @@ TOOLS: list[dict[str, Any]] = [
     _tool(
         "get_calendar_events",
         "Read the events of the user's connected Google calendars between two instants "
-        "(at most 62 days apart). Read-only: events cannot be created or modified.",
+        "(at most 62 days apart). The result also lists the accounts and whether events can "
+        "be created in each one.",
         {
             "start": {"type": "string", "description": _ISO_HINT},
             "end": {"type": "string", "description": _ISO_HINT},
@@ -147,6 +164,41 @@ TOOLS: list[dict[str, Any]] = [
         {
             "account_id": {"type": "string", "description": "account_id from list_emails."},
             "message_id": {"type": "string", "description": "id of the email, from list_emails."},
+        },
+    ),
+    _tool(
+        "create_calendar_event",
+        "Create an event in the primary Google calendar of one of the user's connected "
+        "accounts. A timed event takes start and end; an all-day event takes start_date and "
+        "end_date instead. Guests cannot be added, and existing events cannot be edited or "
+        "deleted.",
+        {
+            "title": {"type": "string", "description": "Short title, at most 200 characters."},
+            "description": {**_NULLABLE_STRING, "description": "Optional details, or null."},
+            "location": {**_NULLABLE_STRING, "description": "Optional place or link, or null."},
+            "all_day": {"type": "boolean", "description": "True for an event without hours."},
+            "start": {
+                **_NULLABLE_STRING,
+                "description": f"Start of a timed event; null if all_day. {_ISO_HINT}",
+            },
+            "end": {
+                **_NULLABLE_STRING,
+                "description": f"End of a timed event; null if all_day. {_ISO_HINT}",
+            },
+            "start_date": {
+                **_NULLABLE_STRING,
+                "description": f"First day of an all-day event; null otherwise. {_DATE_HINT}",
+            },
+            "end_date": {
+                **_NULLABLE_STRING,
+                "description": "Last day of an all-day event, included; null for a single day "
+                f"or a timed event. {_DATE_HINT}",
+            },
+            "account": {
+                **_NULLABLE_STRING,
+                "description": "Email of the connected account to create the event in; null "
+                "when the user has a single account that can create events.",
+            },
         },
     ),
     _tool(

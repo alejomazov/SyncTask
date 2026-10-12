@@ -1,3 +1,4 @@
+import json
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlparse
@@ -34,6 +35,8 @@ class FakeGoogle:
         self.reject_access_tokens: set[str] = set()
         self.events: list[dict] = []
         self.events_status = 200
+        self.created_events: list[dict] = []
+        self.create_status = 200
         self.messages: list[dict] = []
         self.messages_status = 200
         self.revoked: list[str] = []
@@ -83,6 +86,17 @@ class FakeGoogle:
             return httpx.Response(401, json={"error": "invalid_token"})
         if url == google.USERINFO_URL:
             return httpx.Response(200, json={"email": self.account_email})
+        if url == google.EVENTS_URL and request.method == "POST":
+            if self.create_status != 200:
+                return httpx.Response(self.create_status)
+            event = {
+                **json.loads(request.content),
+                "id": f"created-{len(self.created_events) + 1}",
+                "status": "confirmed",
+                "htmlLink": "https://calendar.google.com/event?eid=created",
+            }
+            self.created_events.append(event)
+            return httpx.Response(200, json=event)
         if url == google.EVENTS_URL:
             if self.events_status != 200:
                 return httpx.Response(self.events_status)
@@ -166,7 +180,7 @@ def test_authorize_requires_session(client: TestClient) -> None:
     assert client.get("/integrations/google/authorize").status_code == 401
 
 
-def test_authorize_builds_read_only_consent_url(ana_client: TestClient) -> None:
+def test_authorize_builds_the_consent_url(ana_client: TestClient) -> None:
     url = urlparse(ana_client.get("/integrations/google/authorize").json()["authorization_url"])
     params = {k: v[0] for k, v in parse_qs(url.query).items()}
 
@@ -178,6 +192,7 @@ def test_authorize_builds_read_only_consent_url(ana_client: TestClient) -> None:
         "openid",
         "email",
         google.CALENDAR_READONLY_SCOPE,
+        google.CALENDAR_EVENTS_SCOPE,
         google.GMAIL_READONLY_SCOPE,
     }
     assert "client_secret" not in params

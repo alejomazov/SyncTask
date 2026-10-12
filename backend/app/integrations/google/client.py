@@ -21,8 +21,15 @@ EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 
 CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
+CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
-SCOPES = ["openid", "email", CALENDAR_READONLY_SCOPE, GMAIL_READONLY_SCOPE]
+SCOPES = [
+    "openid",
+    "email",
+    CALENDAR_READONLY_SCOPE,
+    CALENDAR_EVENTS_SCOPE,
+    GMAIL_READONLY_SCOPE,
+]
 
 _TIMEOUT_SECONDS = 10
 _MAX_EVENT_PAGES = 5
@@ -129,12 +136,22 @@ def revoke_token(token: str) -> bool:
         return False
 
 
-def _get(
-    client: httpx.Client, url: str, access_token: str, params: dict[str, Any] | None = None
+def _call(
+    client: httpx.Client,
+    method: str,
+    url: str,
+    access_token: str,
+    *,
+    params: dict[str, Any] | None = None,
+    json: dict[str, Any] | None = None,
 ) -> Any:
     try:
-        response = client.get(
-            url, params=params, headers={"Authorization": f"Bearer {access_token}"}
+        response = client.request(
+            method,
+            url,
+            params=params,
+            json=json,
+            headers={"Authorization": f"Bearer {access_token}"},
         )
     except httpx.HTTPError as exc:
         raise GoogleError(f"Google request failed: {type(exc).__name__}") from exc
@@ -147,6 +164,12 @@ def _get(
         logger.warning("Google API returned %s for %s", response.status_code, url)
         raise GoogleError(f"Google API returned {response.status_code}")
     return response.json()
+
+
+def _get(
+    client: httpx.Client, url: str, access_token: str, params: dict[str, Any] | None = None
+) -> Any:
+    return _call(client, "GET", url, access_token, params=params)
 
 
 def _authorized_get(url: str, access_token: str, params: dict[str, Any] | None = None) -> Any:
@@ -179,6 +202,12 @@ def list_events(access_token: str, *, time_min: datetime, time_max: datetime) ->
             break
         params["pageToken"] = page_token
     return events
+
+
+def create_event(access_token: str, event: dict[str, Any]) -> dict:
+    """Create an event in the primary calendar and return it as Google stored it."""
+    with _client() as client:
+        return _call(client, "POST", EVENTS_URL, access_token, json=event)
 
 
 # --- Gmail -----------------------------------------------------------------------

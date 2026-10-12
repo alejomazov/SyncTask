@@ -1,14 +1,17 @@
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
+from app.integrations.google.client import GoogleError
+from app.modules.audit import service as audit
+from app.modules.audit.actions import AuditAction
 from app.modules.auth.dependencies import CurrentUser
-from app.schemas.calendar import CalendarEventsResponse
+from app.schemas.calendar import CalendarEventCreate, CalendarEventRead, CalendarEventsResponse
 from app.services import calendar
-from app.services.connections import as_utc
+from app.services.connections import ReauthorizationRequiredError, as_utc
 
 router = APIRouter(prefix="/calendar", tags=["calendar"])
 
@@ -35,3 +38,44 @@ def list_events(
         )
 
     return calendar.list_events(db, user_id=user.id, time_min=start, time_max=end)
+
+
+@router.post("/events", response_model=CalendarEventRead, status_code=status.HTTP_201_CREATED)
+def create_event(
+    payload: CalendarEventCreate, request: Request, db: DbSession, user: CurrentUser
+) -> calendar.CalendarEvent:
+    try:
+        account = calendar.resolve_write_account(db, user_id=user.id, account_id=payload.account_id)
+    except calendar.CalendarAccountNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Account not found") from exc
+    except calendar.CalendarAccountRequiredError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "account_required") from exc
+    except calendar.CalendarPermissionMissingError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "missing_permission") from exc
+
+    start, end = payload.period
+    try:
+        event = calendar.create_event(
+            db,
+            account,
+            title=payload.title,
+            start=start,
+            end=end,
+            description=payload.description,
+            location=payload.location,
+        )
+    except ReauthorizationRequiredError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "needs_reauth") from exc
+    except GoogleError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "provider_unavailable") from exc
+
+    audit.record(
+        db,
+        AuditAction.CALENDAR_EVENT_CREATED,
+        actor_id=user.id,
+        target_type="connected_account",
+        target_id=account.id,
+        detail={"title": event.title, "account": account.account_email},
+        ip_address=request.client.host if request.client else None,
+    )
+    return event
