@@ -67,9 +67,16 @@ a role (`user` or `admin`) and can be disabled by setting `is_active` to false.
 ## Google Calendar and Gmail
 
 Each user connects one or more Google accounts from the "Cuentas conectadas" page
-(OAuth 2.0 authorization code flow, read-only `calendar.readonly` and `gmail.readonly`
-scopes). Tokens are stored encrypted with AES-256-GCM; events and emails are never stored and
-are read from Google on demand (`/calendar/events`, `/mail/messages`).
+(OAuth 2.0 authorization code flow, with the `calendar.readonly`, `calendar.events` and
+`gmail.readonly` scopes). Tokens are stored encrypted with AES-256-GCM; events and emails are
+never stored and are read from Google on demand (`/calendar/events`, `/mail/messages`).
+
+Events can be created in the primary calendar of an account, from the "Nuevo evento" form of
+the "Agenda" page (`POST /calendar/events`) or by asking the assistant. They are timed or
+all-day and never carry guests, so nothing is sent to other people; existing events cannot be
+edited or deleted. Every created event is recorded in the audit log. Accounts connected before
+this permission existed keep working and show "Falta permiso para crear eventos" until the
+user authorizes them again.
 
 The "Bandeja" page shows the latest inbox messages of every connected account, and the assistant can
 list and read them. Accounts connected before the mail permission existed keep their calendar
@@ -80,8 +87,8 @@ instruction waits for the user's confirmation, even in automatic mode.
 Setup in Google Cloud Console:
 
 1. Create a project and enable the Google Calendar API and the Gmail API.
-2. Configure the OAuth consent screen (external, testing), add the `calendar.readonly` and
-   `gmail.readonly` scopes and add the test users.
+2. Configure the OAuth consent screen (external, testing), add the `calendar.readonly`,
+   `calendar.events` and `gmail.readonly` scopes and add the test users.
 3. Create an OAuth client of type "Web application" with the redirect URI
    `http://localhost:8000/integrations/google/callback`.
 4. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `TOKEN_ENCRYPTION_KEY` in `.env`, then
@@ -104,7 +111,7 @@ AES-256-GCM. Both providers sit behind a common session interface
 as Server-Sent Events.
 
 The model never changes data directly: it proposes actions through strict tools (list, create,
-edit, complete and delete tasks; read the calendar). Every proposed action is validated against
+edit, complete and delete tasks; read the calendar and create events; read mail). Every proposed action is validated against
 its format before running. Depending on the user's execution mode, actions that modify data
 wait for confirmation or run immediately; deleting a task always asks for confirmation. Each
 instruction is stored as an interaction with its proposed actions and their outcome.
