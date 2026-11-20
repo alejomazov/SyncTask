@@ -1,7 +1,16 @@
 import type { ReactNode } from 'react'
 
 export type IconName =
-  'today' | 'calendar' | 'mail' | 'tasks' | 'chat' | 'link' | 'settings' | 'shield' | 'logout'
+  | 'today'
+  | 'calendar'
+  | 'mail'
+  | 'tasks'
+  | 'chat'
+  | 'link'
+  | 'settings'
+  | 'shield'
+  | 'logout'
+  | 'mic'
 
 const PATHS: Record<IconName, ReactNode> = {
   today: (
@@ -33,6 +42,12 @@ const PATHS: Record<IconName, ReactNode> = {
   ),
   shield: <path d="M12 3.5 5 6v5.5c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6l-7-2.5Z" />,
   logout: <path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 16l-4-4 4-4M6 12h10" />,
+  mic: (
+    <>
+      <rect x="9" y="3" width="6" height="11" rx="3" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M9 21h6" />
+    </>
+  ),
 }
 
 export default function Icon({ name, size = 20 }: { name: IconName; size?: number }) {
