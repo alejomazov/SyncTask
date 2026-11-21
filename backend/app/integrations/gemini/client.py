@@ -1,5 +1,6 @@
 """Gemini, through the official Google GenAI SDK and the key each user provides."""
 
+import logging
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -34,6 +35,8 @@ _INVALID_CALL_REASONS = {
 }
 _UNSUPPORTED_SCHEMA_KEYS = {"additionalProperties"}
 
+logger = logging.getLogger(__name__)
+
 
 def create_client(api_key: str) -> genai.Client:
     return _client_factory(api_key)
@@ -55,6 +58,8 @@ def validate_api_key(api_key: str, model: str) -> None:
 
 
 def _to_provider_error(exc: Exception) -> ProviderError:
+    # The user only sees a generic message; the reason is kept in the server log.
+    logger.warning("Gemini request failed: %s", exc)
     if isinstance(exc, errors.ClientError):
         if exc.code == 401 or (exc.code == 400 and "API key" in (exc.message or "")):
             return ProviderError("invalid_key")

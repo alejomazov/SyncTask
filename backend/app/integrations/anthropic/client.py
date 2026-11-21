@@ -1,6 +1,7 @@
 """Claude, through the official Anthropic SDK and the key each user provides."""
 
 import json
+import logging
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -16,6 +17,8 @@ from app.integrations.llm.base import (
 )
 
 MAX_TOKENS = 16000
+
+logger = logging.getLogger(__name__)
 
 # Replaced in tests to avoid real network calls.
 _client_factory: Callable[[str], anthropic.Anthropic] = lambda api_key: anthropic.Anthropic(  # noqa: E731
@@ -42,6 +45,8 @@ def validate_api_key(api_key: str, model: str) -> None:
 
 
 def _to_provider_error(exc: Exception) -> ProviderError:
+    # The user only sees a generic message; the reason is kept in the server log.
+    logger.warning("Anthropic request failed: %s", exc)
     if isinstance(exc, anthropic.AuthenticationError):
         return ProviderError("invalid_key")
     if isinstance(exc, anthropic.PermissionDeniedError):
