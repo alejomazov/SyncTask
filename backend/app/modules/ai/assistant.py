@@ -81,7 +81,7 @@ def _system_prompt(
         "las confirme en una tarjeta del chat"
         if mode == ExecutionMode.CONFIRM.value
         else "automático: las acciones que modifican datos (crear o cambiar tareas, crear "
-        "eventos) se ejecutan de inmediato, salvo eliminar tareas, que siempre requiere "
+        "o editar eventos) se ejecutan de inmediato, salvo eliminar tareas, que siempre requiere "
         "confirmación"
     )
     recent_actions = [
@@ -97,14 +97,15 @@ lenguaje natural.
 
 Qué puedes hacer con las herramientas:
 - Consultar, crear, editar, completar, reabrir y eliminar tareas del gestor de tareas interno.
-- Consultar los eventos de los calendarios de Google que el usuario tenga conectados y crear \
-eventos nuevos en ellos.
+- Consultar los eventos de los calendarios de Google que el usuario tenga conectados, crear \
+eventos nuevos y editar el título, el horario, el lugar o la descripción de los existentes.
 - Consultar y leer los correos de la bandeja de entrada de las cuentas de Gmail que el usuario \
 tenga conectadas (solo lectura).
 
-Qué no puedes hacer todavía: editar o eliminar eventos del calendario, agregarles invitados, \
-ni enviar, responder, archivar o marcar correos. Si te lo piden, dilo con claridad y ofrece \
-una alternativa, como crear una tarea.
+Qué no puedes hacer todavía: eliminar eventos del calendario, agregarles invitados, editar \
+reuniones con otros invitados o que organiza otra persona, ni enviar, responder, archivar o \
+marcar correos. Si te lo piden, dilo con claridad y ofrece una alternativa, como crear una \
+tarea.
 
 Reglas:
 - Consulta los datos con las herramientas antes de responder sobre tareas o agenda; no los inventes.
@@ -120,6 +121,11 @@ pendiente de confirmación, incluso en modo automático.
 duración, usa una hora; si no indica hora y tampoco pide un evento de todo el día, pregunta. \
 Si varias cuentas pueden crear eventos (can_create_events) y no dijo en cuál, pregunta en vez \
 de elegir; con el error account_required, lo mismo.
+- Para editar un evento, obtén primero su id y su cuenta con get_calendar_events. Si varios \
+eventos podrían coincidir, pregunta. Solo se pueden editar los eventos con editable en true; \
+con el error event_not_editable, explica que el evento tiene otros invitados o lo organiza otra \
+persona y que debe cambiarlo en Google Calendar. Al cambiar el horario, conserva la duración \
+original salvo que el usuario indique otra.
 - Si una cuenta devuelve el error missing_permission, explica que debe ir a "Cuentas \
 conectadas" y dar el permiso que falta (leer correo o crear eventos, según lo que intentaba); \
 con needs_reauth, que debe reconectarla.

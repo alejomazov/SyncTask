@@ -12,7 +12,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.schemas.calendar import EventFields
+from app.schemas.calendar import EventChanges, EventFields
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -54,6 +54,12 @@ class CreateCalendarEventInput(EventFields, _ToolInput):
     account: EmailStr | None
 
 
+class UpdateCalendarEventInput(EventChanges, _ToolInput):
+    # Email of the connected account the event belongs to, from get_calendar_events.
+    account: EmailStr
+    event_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,1024}$")]
+
+
 class CreateTaskInput(_ToolInput):
     title: Title
     description: Description | None
@@ -93,6 +99,7 @@ INPUT_MODELS: dict[str, type[_ToolInput]] = {
     "list_emails": ListEmailsInput,
     "get_email": GetEmailInput,
     "create_calendar_event": CreateCalendarEventInput,
+    "update_calendar_event": UpdateCalendarEventInput,
     "create_task": CreateTaskInput,
     "update_task": UpdateTaskInput,
     "set_task_status": SetTaskStatusInput,
@@ -112,15 +119,27 @@ _ISO_HINT = "ISO 8601 date-time with UTC offset, for example 2026-10-20T15:00:00
 _DATE_HINT = "ISO 8601 date, for example 2026-10-20."
 
 
-def _tool(name: str, description: str, properties: dict[str, Any]) -> dict[str, Any]:
+# Anthropic rejects a request whose strict tools have more nullable or union-typed parameters.
+MAX_STRICT_UNION_PARAMETERS = 16
+
+
+def _tool(
+    name: str,
+    description: str,
+    properties: dict[str, Any],
+    *,
+    required: list[str] | None = None,
+    strict: bool = True,
+) -> dict[str, Any]:
+    """Tool definition. Strict tools must list every property as required."""
     return {
         "name": name,
         "description": description,
-        "strict": True,
+        "strict": strict,
         "input_schema": {
             "type": "object",
             "properties": properties,
-            "required": list(properties),
+            "required": list(properties) if required is None else required,
             "additionalProperties": False,
         },
     }
@@ -136,8 +155,9 @@ TOOLS: list[dict[str, Any]] = [
     _tool(
         "get_calendar_events",
         "Read the events of the user's connected Google calendars between two instants "
-        "(at most 62 days apart). The result also lists the accounts and whether events can "
-        "be created in each one.",
+        "(at most 62 days apart), with the id and account of each event and whether it can be "
+        "edited. The result also lists the accounts and whether events can be created or "
+        "edited in each one.",
         {
             "start": {"type": "string", "description": _ISO_HINT},
             "end": {"type": "string", "description": _ISO_HINT},
@@ -170,8 +190,8 @@ TOOLS: list[dict[str, Any]] = [
         "create_calendar_event",
         "Create an event in the primary Google calendar of one of the user's connected "
         "accounts. A timed event takes start and end; an all-day event takes start_date and "
-        "end_date instead. Guests cannot be added, and existing events cannot be edited or "
-        "deleted.",
+        "end_date instead. Guests cannot be added. To change an existing event use "
+        "update_calendar_event.",
         {
             "title": {"type": "string", "description": "Short title, at most 200 characters."},
             "description": {**_NULLABLE_STRING, "description": "Optional details, or null."},
@@ -200,6 +220,51 @@ TOOLS: list[dict[str, Any]] = [
                 "when the user has a single account that can create events.",
             },
         },
+    ),
+    _tool(
+        "update_calendar_event",
+        "Change the title, timing, place or description of an existing event. Get its id and "
+        "account from get_calendar_events first; only events with editable true can be "
+        "changed. Include only the fields that change. To change the timing, include all_day "
+        "and the complete new period, as when creating an event: start and end for a timed "
+        "event, or start_date (and end_date for several days) for an all-day one. Events "
+        "cannot be deleted and guests cannot be added.",
+        {
+            "account": {
+                "type": "string",
+                "description": "Email of the account the event belongs to, from "
+                "get_calendar_events.",
+            },
+            "event_id": {"type": "string", "description": "id of the event."},
+            "title": {"type": "string", "description": "New title."},
+            "description": {
+                "type": "string",
+                "description": "New details; an empty string removes them.",
+            },
+            "location": {
+                "type": "string",
+                "description": "New place or link; an empty string removes it.",
+            },
+            "all_day": {
+                "type": "boolean",
+                "description": "Only when the timing changes: true for an all-day event.",
+            },
+            "start": {"type": "string", "description": f"New start of a timed event. {_ISO_HINT}"},
+            "end": {"type": "string", "description": f"New end of a timed event. {_ISO_HINT}"},
+            "start_date": {
+                "type": "string",
+                "description": f"New first day of an all-day event. {_DATE_HINT}",
+            },
+            "end_date": {
+                "type": "string",
+                "description": f"New last day of an all-day event, included. {_DATE_HINT}",
+            },
+        },
+        # Not strict, and with optional fields instead of nullable ones: strict mode allows at
+        # most 16 nullable parameters across all the tools. The input is still validated
+        # against UpdateCalendarEventInput before anything runs (RF13).
+        required=["account", "event_id"],
+        strict=False,
     ),
     _tool(
         "create_task",

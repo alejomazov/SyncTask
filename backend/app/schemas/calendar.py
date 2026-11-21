@@ -25,6 +25,8 @@ class CalendarEventRead(BaseModel):
     all_day: bool
     location: str | None
     html_link: str | None
+    # Whether SyncTask may edit it: the user organizes it and it has no other guests.
+    editable: bool
 
 
 class CalendarAccountResult(BaseModel):
@@ -46,6 +48,40 @@ class CalendarEventsResponse(BaseModel):
     accounts: list[CalendarAccountResult]
 
 
+Period = tuple[datetime, datetime] | tuple[date, date]
+
+
+def _check_period(
+    all_day: bool,
+    start: datetime | None,
+    end: datetime | None,
+    start_date: date | None,
+    end_date: date | None,
+) -> Period:
+    """Validate the timing of an event and return its first and last instant or day."""
+    period: Period
+    if all_day:
+        if start is not None or end is not None:
+            raise ValueError("an all-day event takes start_date and end_date, not start and end")
+        if start_date is None:
+            raise ValueError("an all-day event needs start_date")
+        if end_date is not None and end_date < start_date:
+            raise ValueError("end_date cannot be before start_date")
+        period = (start_date, end_date or start_date)
+    else:
+        if start_date is not None or end_date is not None:
+            raise ValueError("a timed event takes start and end, not start_date and end_date")
+        if start is None or end is None:
+            raise ValueError("a timed event needs start and end")
+        if end <= start:
+            raise ValueError("end must be after start")
+        period = (start, end)
+    first, last = period
+    if (last - first).days > MAX_EVENT_DAYS:
+        raise ValueError(f"the event cannot last more than {MAX_EVENT_DAYS} days")
+    return period
+
+
 class EventFields(BaseModel):
     """What defines a new event: a timed one (start, end) or an all-day one (dates)."""
 
@@ -61,36 +97,50 @@ class EventFields(BaseModel):
     end_date: date | None = None
 
     @model_validator(mode="after")
-    def _check_period(self) -> "EventFields":
-        if self.all_day:
-            if self.start is not None or self.end is not None:
-                raise ValueError(
-                    "an all-day event takes start_date and end_date, not start and end"
-                )
-            if self.start_date is None:
-                raise ValueError("an all-day event needs start_date")
-            if self.end_date is not None and self.end_date < self.start_date:
-                raise ValueError("end_date cannot be before start_date")
-        else:
-            if self.start_date is not None or self.end_date is not None:
-                raise ValueError("a timed event takes start and end, not start_date and end_date")
-            if self.start is None or self.end is None:
-                raise ValueError("a timed event needs start and end")
-            if self.end <= self.start:
-                raise ValueError("end must be after start")
-        first, last = self.period
-        if (last - first).days > MAX_EVENT_DAYS:
-            raise ValueError(f"the event cannot last more than {MAX_EVENT_DAYS} days")
+    def _check(self) -> "EventFields":
+        _check_period(self.all_day, self.start, self.end, self.start_date, self.end_date)
         return self
 
     @property
-    def period(self) -> tuple[datetime, datetime] | tuple[date, date]:
+    def period(self) -> Period:
         """First and last instant of a timed event, or first and last day of an all-day one."""
-        if self.all_day:
-            assert self.start_date is not None
-            return self.start_date, self.end_date or self.start_date
-        assert self.start is not None and self.end is not None
-        return self.start, self.end
+        return _check_period(self.all_day, self.start, self.end, self.start_date, self.end_date)
+
+
+class EventChanges(BaseModel):
+    """Changes to an existing event (RF11). Fields left as None keep their current value.
+
+    The timing is replaced as a whole: `all_day` is None to keep it, or says which of the
+    period fields describe the new one, with the same rules as a new event. An empty
+    description or location removes it.
+    """
+
+    title: EventTitle | None = None
+    description: EventDescription | None = None
+    location: EventLocation | None = None
+    all_day: bool | None = None
+    start: AwareDatetime | None = None
+    end: AwareDatetime | None = None
+    start_date: date | None = None
+    end_date: date | None = None
+
+    @model_validator(mode="after")
+    def _check(self) -> "EventChanges":
+        if self.all_day is None:
+            if any(v is not None for v in (self.start, self.end, self.start_date, self.end_date)):
+                raise ValueError("all_day is required to change the start or the end")
+            if all(v is None for v in (self.title, self.description, self.location)):
+                raise ValueError("at least one field must change")
+        else:
+            _check_period(self.all_day, self.start, self.end, self.start_date, self.end_date)
+        return self
+
+    @property
+    def period(self) -> Period | None:
+        """The new timing, or None when it does not change."""
+        if self.all_day is None:
+            return None
+        return _check_period(self.all_day, self.start, self.end, self.start_date, self.end_date)
 
 
 class CalendarEventCreate(EventFields):
@@ -98,3 +148,7 @@ class CalendarEventCreate(EventFields):
 
     # May be omitted when a single connected account can create events.
     account_id: uuid.UUID | None = None
+
+
+class CalendarEventUpdate(EventChanges):
+    model_config = ConfigDict(extra="forbid")

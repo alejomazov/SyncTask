@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
@@ -211,6 +211,31 @@ def create_event(access_token: str, event: dict[str, Any]) -> dict:
     """Create an event in the primary calendar and return it as Google stored it."""
     with _client() as client:
         return _call(client, "POST", EVENTS_URL, access_token, json=event)
+
+
+def _event_url(event_id: str) -> str:
+    return f"{EVENTS_URL}/{quote(event_id, safe='')}"
+
+
+def get_event(access_token: str, event_id: str) -> dict:
+    """Return one event of the primary calendar. Raises `GoogleNotFoundError` if it is gone."""
+    return _authorized_get(_event_url(event_id), access_token)
+
+
+def patch_event(access_token: str, event_id: str, changes: dict[str, Any]) -> dict:
+    """Change the given fields of an event and return it as Google stored it.
+
+    Google is asked not to notify anyone, so the change never reaches other people by email.
+    """
+    with _client() as client:
+        return _call(
+            client,
+            "PATCH",
+            _event_url(event_id),
+            access_token,
+            params={"sendUpdates": "none"},
+            json=changes,
+        )
 
 
 # --- Gmail -----------------------------------------------------------------------

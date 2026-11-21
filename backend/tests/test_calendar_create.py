@@ -483,5 +483,5 @@ def test_system_prompt_no_longer_says_events_cannot_be_created(
 
     system = fake_claude.requests[0]["system"]
     assert "crear eventos nuevos" in system
-    assert "editar o eliminar eventos" in system
+    assert "eliminar eventos del calendario" in system
     assert "account_required" in system

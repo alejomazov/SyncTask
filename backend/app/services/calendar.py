@@ -21,6 +21,14 @@ class CalendarPermissionMissingError(Exception):
     """No account, or not the chosen one, has the permission to create events."""
 
 
+class CalendarEventNotFoundError(Exception):
+    """The event does not exist in the account, or was cancelled."""
+
+
+class CalendarEventNotEditableError(Exception):
+    """The event has other guests or another organizer, so SyncTask does not change it."""
+
+
 @dataclass
 class CalendarEvent:
     id: str
@@ -33,6 +41,7 @@ class CalendarEvent:
     all_day: bool
     location: str | None
     html_link: str | None
+    editable: bool = False
 
 
 @dataclass
@@ -49,6 +58,16 @@ class AccountResult:
 class CalendarResult:
     events: list[CalendarEvent] = field(default_factory=list)
     accounts: list[AccountResult] = field(default_factory=list)
+
+
+def _is_editable(raw: dict) -> bool:
+    """Only events the user organizes alone are changed: editing a shared meeting would
+    change it for the other guests too, without telling them."""
+    # Google only sends "self" when it is true; an event without organizer is the user's own.
+    organizer = raw.get("organizer")
+    if organizer is not None and not organizer.get("self"):
+        return False
+    return all(attendee.get("self") for attendee in raw.get("attendees", []))
 
 
 def _to_event(raw: dict, account: ConnectedAccount) -> CalendarEvent | None:
@@ -70,6 +89,7 @@ def _to_event(raw: dict, account: ConnectedAccount) -> CalendarEvent | None:
         all_day=all_day,
         location=raw.get("location"),
         html_link=raw.get("htmlLink"),
+        editable=_is_editable(raw),
     )
 
 
@@ -144,6 +164,20 @@ def resolve_write_account(
     return writable[0]
 
 
+def _period_body(start: datetime | date, end: datetime | date) -> dict:
+    if isinstance(start, datetime) and isinstance(end, datetime):
+        # The unused key is cleared, so a patch can turn an all-day event into a timed one.
+        return {
+            "start": {"dateTime": start.isoformat(), "date": None},
+            "end": {"dateTime": end.isoformat(), "date": None},
+        }
+    # Google expects the day after the last one.
+    return {
+        "start": {"date": start.isoformat(), "dateTime": None},
+        "end": {"date": (end + timedelta(days=1)).isoformat(), "dateTime": None},
+    }
+
+
 def _event_body(
     title: str,
     start: datetime | date,
@@ -151,17 +185,10 @@ def _event_body(
     description: str | None,
     location: str | None,
 ) -> dict:
-    if isinstance(start, datetime) and isinstance(end, datetime):
-        period = {
-            "start": {"dateTime": start.isoformat()},
-            "end": {"dateTime": end.isoformat()},
-        }
-    else:
-        # Google expects the day after the last one.
-        period = {
-            "start": {"date": start.isoformat()},
-            "end": {"date": (end + timedelta(days=1)).isoformat()},
-        }
+    period = {
+        key: {k: v for k, v in value.items() if v is not None}
+        for key, value in _period_body(start, end).items()
+    }
     body: dict = {"summary": title, **period}
     if description:
         body["description"] = description
@@ -188,6 +215,59 @@ def create_event(
     """
     body = _event_body(title, start, end, description, location)
     raw = connections.call_google(db, account, lambda token: google.create_event(token, body))
+    event = _to_event(raw, account)
+    if event is None:
+        raise google.GoogleError("Google returned an unexpected event")
+    return event
+
+
+def get_event(db: Session, account: ConnectedAccount, event_id: str) -> CalendarEvent:
+    """Read one event of the account's primary calendar."""
+    try:
+        raw = connections.call_google(db, account, lambda token: google.get_event(token, event_id))
+    except google.GoogleNotFoundError as exc:
+        raise CalendarEventNotFoundError from exc
+    event = _to_event(raw, account)
+    if event is None:
+        raise CalendarEventNotFoundError
+    return event
+
+
+def update_event(
+    db: Session,
+    account: ConnectedAccount,
+    event_id: str,
+    *,
+    title: str | None = None,
+    description: str | None = None,
+    location: str | None = None,
+    period: tuple[datetime, datetime] | tuple[date, date] | None = None,
+) -> CalendarEvent:
+    """Change an event of the account's primary calendar (RF11).
+
+    Fields left as None keep their value. Only events the user organizes alone can be changed,
+    and Google is asked not to notify anyone. Raises `CalendarEventNotFoundError`,
+    `CalendarEventNotEditableError`, `ReauthorizationRequiredError` or `GoogleError`.
+    """
+    if not get_event(db, account, event_id).editable:
+        raise CalendarEventNotEditableError
+
+    changes: dict = {}
+    if title is not None:
+        changes["summary"] = title
+    if description is not None:
+        changes["description"] = description
+    if location is not None:
+        changes["location"] = location
+    if period is not None:
+        changes.update(_period_body(*period))
+
+    try:
+        raw = connections.call_google(
+            db, account, lambda token: google.patch_event(token, event_id, changes)
+        )
+    except google.GoogleNotFoundError as exc:
+        raise CalendarEventNotFoundError from exc
     event = _to_event(raw, account)
     if event is None:
         raise google.GoogleError("Google returned an unexpected event")

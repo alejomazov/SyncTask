@@ -37,6 +37,8 @@ class FakeGoogle:
         self.events_status = 200
         self.created_events: list[dict] = []
         self.create_status = 200
+        self.patched_events: list[dict] = []
+        self.patch_status = 200
         self.messages: list[dict] = []
         self.messages_status = 200
         self.revoked: list[str] = []
@@ -97,6 +99,8 @@ class FakeGoogle:
             }
             self.created_events.append(event)
             return httpx.Response(200, json=event)
+        if url.startswith(f"{google.EVENTS_URL}/"):
+            return self._event_by_id(request, url.rsplit("/", 1)[1])
         if url == google.EVENTS_URL:
             if self.events_status != 200:
                 return httpx.Response(self.events_status)
@@ -120,6 +124,25 @@ class FakeGoogle:
                     return httpx.Response(200, json=message)
             return httpx.Response(404, json={"error": {"code": 404}})
         raise AssertionError(f"Unexpected request to {url}")
+
+    def _event_by_id(self, request: httpx.Request, event_id: str) -> httpx.Response:
+        event = next((e for e in self.events if e["id"] == event_id), None)
+        if event is None:
+            return httpx.Response(404, json={"error": {"code": 404}})
+        if request.method == "GET":
+            return httpx.Response(200, json=event)
+        assert request.method == "PATCH"
+        if self.patch_status != 200:
+            return httpx.Response(self.patch_status)
+        changes = json.loads(request.content)
+        self.patched_events.append(changes)
+        for key, value in changes.items():
+            if isinstance(value, dict) and isinstance(event.get(key), dict):
+                merged = {**event[key], **value}
+                event[key] = {k: v for k, v in merged.items() if v is not None}
+            else:
+                event[key] = value
+        return httpx.Response(200, json=event)
 
     def calls_to(self, url: str) -> list[httpx.Request]:
         return [r for r in self.requests if str(r.url).split("?")[0] == url]

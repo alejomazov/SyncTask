@@ -26,6 +26,10 @@ _UNTRUSTED_NOTE = (
 )
 
 
+# Errors about the choice of account; the assistant is told which accounts it can use.
+_ACCOUNT_ERRORS = frozenset({"account_not_found", "account_required", "missing_permission"})
+
+
 class ActionRejectedError(Exception):
     """The proposed action does not comply with the established formats."""
 
@@ -58,9 +62,11 @@ def validate(db: Session, user_id: uuid.UUID, tool: str, raw_input: Any) -> tool
 
 
 def event_account(
-    db: Session, user_id: uuid.UUID, parsed: tools.CreateCalendarEventInput
+    db: Session,
+    user_id: uuid.UUID,
+    parsed: tools.CreateCalendarEventInput | tools.UpdateCalendarEventInput,
 ) -> ConnectedAccount:
-    """Find the account a proposed event goes to.
+    """Find the account a proposed event goes to, or the one the edited event belongs to.
 
     Raises `ActionRejectedError` with a code the assistant can explain to the user.
     """
@@ -83,13 +89,36 @@ def event_account(
         raise ActionRejectedError("missing_permission") from exc
 
 
+def edited_event(
+    db: Session, user_id: uuid.UUID, parsed: tools.UpdateCalendarEventInput
+) -> calendar.CalendarEvent:
+    """Read the event a proposed edit refers to, and check that it can be changed."""
+    account = event_account(db, user_id, parsed)
+    try:
+        event = calendar.get_event(db, account, parsed.event_id)
+    except calendar.CalendarEventNotFoundError as exc:
+        raise ActionRejectedError("event_not_found") from exc
+    except connections.ReauthorizationRequiredError as exc:
+        raise ActionRejectedError("needs_reauth") from exc
+    except GoogleError as exc:
+        raise ActionRejectedError("provider_unavailable") from exc
+    if not event.editable:
+        raise ActionRejectedError("event_not_editable")
+    return event
+
+
 def unavailable(db: Session, user_id: uuid.UUID, parsed: tools._ToolInput) -> dict[str, Any] | None:
     """Explain why a well-formed action cannot be carried out, before it is shown to the user."""
-    if not isinstance(parsed, tools.CreateCalendarEventInput):
+    if not isinstance(parsed, tools.CreateCalendarEventInput | tools.UpdateCalendarEventInput):
         return None
     try:
-        event_account(db, user_id, parsed)
+        if isinstance(parsed, tools.UpdateCalendarEventInput):
+            edited_event(db, user_id, parsed)
+        else:
+            event_account(db, user_id, parsed)
     except ActionRejectedError as exc:
+        if exc.reason not in _ACCOUNT_ERRORS:
+            return {"error": exc.reason}
         return {
             "error": exc.reason,
             "accounts": [
@@ -119,8 +148,8 @@ def _format_date(value: date) -> str:
     return value.strftime("%d-%m-%Y")
 
 
-def _event_period(parsed: tools.CreateCalendarEventInput, timezone: ZoneInfo) -> str:
-    first, last = parsed.period
+def _event_period(period: tuple[datetime, datetime] | tuple[date, date], timezone: ZoneInfo) -> str:
+    first, last = period
     if isinstance(first, datetime) and isinstance(last, datetime):
         start, end = first.astimezone(timezone), last.astimezone(timezone)
         if start.date() == end.date():
@@ -145,7 +174,23 @@ def summarize(
         account = event_account(db, user_id, parsed)
         place = f", en {parsed.location}" if parsed.location else ""
         return (
-            f"Crear el evento «{parsed.title}» {_event_period(parsed, timezone)}{place} "
+            f"Crear el evento «{parsed.title}» {_event_period(parsed.period, timezone)}{place} "
+            f"(calendario de {account.account_email})"
+        )
+    if isinstance(parsed, tools.UpdateCalendarEventInput):
+        account = event_account(db, user_id, parsed)
+        current = edited_event(db, user_id, parsed)
+        changes = []
+        if parsed.title is not None:
+            changes.append(f"título: «{parsed.title}»")
+        if parsed.period is not None:
+            changes.append(f"nuevo horario: {_event_period(parsed.period, timezone)}")
+        if parsed.location is not None:
+            changes.append(f"lugar: {parsed.location}" if parsed.location else "sin lugar")
+        if parsed.description is not None:
+            changes.append("nueva descripción" if parsed.description else "sin descripción")
+        return (
+            f"Editar el evento «{current.title}» ({', '.join(changes)}) "
             f"(calendario de {account.account_email})"
         )
     if isinstance(parsed, tools.CreateTaskInput):
@@ -231,12 +276,14 @@ def execute(
         return {
             "events": [
                 {
+                    "id": event.id,
                     "title": event.title,
                     "start": event.start,
                     "end": event.end,
                     "all_day": event.all_day,
                     "location": event.location,
                     "account": event.account_email,
+                    "editable": event.editable,
                 }
                 for event in result.events
             ],
@@ -323,6 +370,53 @@ def execute(
         )
         return {
             "event": {
+                "title": event.title,
+                "start": event.start,
+                "end": event.end,
+                "all_day": event.all_day,
+                "location": event.location,
+                "account": event.account_email,
+                "link": event.html_link,
+            }
+        }
+
+    if isinstance(parsed, tools.UpdateCalendarEventInput):
+        account = event_account(db, user_id, parsed)
+        try:
+            event = calendar.update_event(
+                db,
+                account,
+                parsed.event_id,
+                title=parsed.title,
+                description=parsed.description,
+                location=parsed.location,
+                period=parsed.period,
+            )
+        except calendar.CalendarEventNotFoundError as exc:
+            raise ActionRejectedError("event_not_found") from exc
+        except calendar.CalendarEventNotEditableError as exc:
+            raise ActionRejectedError("event_not_editable") from exc
+        except connections.ReauthorizationRequiredError as exc:
+            raise ActionRejectedError("needs_reauth") from exc
+        except GoogleError as exc:
+            raise ActionRejectedError("provider_unavailable") from exc
+        audit.record(
+            db,
+            AuditAction.CALENDAR_EVENT_UPDATED,
+            actor_id=user_id,
+            target_type="connected_account",
+            target_id=account.id,
+            detail={
+                "title": event.title,
+                "account": account.account_email,
+                "event_id": event.id,
+                "via": _VIA,
+            },
+            ip_address=ip_address,
+        )
+        return {
+            "event": {
+                "id": event.id,
                 "title": event.title,
                 "start": event.start,
                 "end": event.end,
