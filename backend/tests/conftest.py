@@ -35,3 +35,13 @@ def client(db: Session) -> Generator[TestClient, None, None]:
     with TestClient(app) as test_client:
         yield test_client
     app.dependency_overrides.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_retry_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Google calls are retried with a growing wait; tests record the waits instead."""
+    from app.integrations.google import client as google
+
+    waits: list[float] = []
+    monkeypatch.setattr(google, "_sleep", waits.append)
+    return waits
