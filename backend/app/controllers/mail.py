@@ -5,9 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.integrations.google.client import GoogleError
+from app.integrations.http import ProviderAPIError
 from app.modules.auth.dependencies import CurrentUser
-from app.schemas.mail import MailMessageDetail, MailMessagesResponse
+from app.schemas.mail import (
+    MESSAGE_ID_PATTERN,
+    MailMessageDetail,
+    MailMessagesResponse,
+    MailUnreadSummary,
+)
 from app.services import mail
 from app.services.connections import ReauthorizationRequiredError
 
@@ -29,10 +34,20 @@ def list_messages(
     return mail.list_messages(db, user_id=user.id, limit=limit, unread_only=unread)
 
 
-@router.get("/messages/{account_id}/{message_id}", response_model=MailMessageDetail)
+@router.get("/unread", response_model=MailUnreadSummary)
+def unread_summary(
+    db: DbSession,
+    user: CurrentUser,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = MAX_LIMIT,
+) -> mail.UnreadSummary:
+    return mail.unread_summary(db, user_id=user.id, limit=limit)
+
+
+# Outlook ids may contain "/", so the id takes the rest of the path.
+@router.get("/messages/{account_id}/{message_id:path}", response_model=MailMessageDetail)
 def get_message(
     account_id: uuid.UUID,
-    message_id: Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,64}$")],
+    message_id: Annotated[str, Path(pattern=MESSAGE_ID_PATTERN)],
     db: DbSession,
     user: CurrentUser,
 ) -> mail.MailMessage:
@@ -50,7 +65,7 @@ def get_message(
         raise HTTPException(
             status.HTTP_409_CONFLICT, "The account has to be connected again"
         ) from None
-    except GoogleError:
+    except ProviderAPIError:
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY, "The mail service is not available right now"
         ) from None

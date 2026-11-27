@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { setUnauthorizedHandler } from '../../services/apiClient'
 import { authService, type LoginPayload, type RegisterPayload } from '../../services/authService'
 import type { User } from '../../types/user'
+import { chatStore } from '../chat/chatStore'
 import { AuthContext, type AuthContextValue } from './authContext'
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -10,7 +11,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    setUnauthorizedHandler(() => setUser(null))
+    setUnauthorizedHandler(() => {
+      chatStore.reset()
+      setUser(null)
+    })
     authService
       .me()
       .then(setUser)
@@ -29,6 +33,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await authService.logout()
+    chatStore.reset()
     setUser(null)
   }, [])
 

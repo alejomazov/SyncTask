@@ -3,6 +3,9 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
+# Gmail ids are short hexadecimal strings; Outlook ids are long and base64-like.
+MESSAGE_ID_PATTERN = r"^[A-Za-z0-9_=+/-]{1,512}$"
+
 
 class MailMessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
@@ -35,6 +38,15 @@ class MailAccountResult(BaseModel):
     provider: str
     status: str
     error: str | None
+
+
+class MailUnreadSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    # Capped at the requested limit.
+    count: int
+    latest: MailMessageRead | None
+    accounts: list[MailAccountResult]
 
 
 class MailMessagesResponse(BaseModel):

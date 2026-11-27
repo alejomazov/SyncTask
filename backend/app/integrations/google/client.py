@@ -3,15 +3,18 @@
 import base64
 import binascii
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 
 from app.core.config import get_settings
+from app.integrations import http
+from app.integrations.http import TokenResponse
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -21,13 +24,25 @@ EVENTS_URL = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
 MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 
 CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
+CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
-SCOPES = ["openid", "email", CALENDAR_READONLY_SCOPE, GMAIL_READONLY_SCOPE]
+SCOPES = [
+    "openid",
+    "email",
+    CALENDAR_READONLY_SCOPE,
+    CALENDAR_EVENTS_SCOPE,
+    GMAIL_READONLY_SCOPE,
+]
 
 _TIMEOUT_SECONDS = 10
 _MAX_EVENT_PAGES = 5
 _MAX_BODY_CHARS = 15_000
+# Gmail lists only ids; the summary of each message is a request of its own.
+_MESSAGE_WORKERS = 8
 _SUMMARY_HEADERS = ["From", "To", "Subject"]
+
+# Google also reports quota limits as a 403 with one of these reasons.
+_RATE_LIMIT_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded"})
 
 logger = logging.getLogger(__name__)
 
@@ -35,36 +50,43 @@ logger = logging.getLogger(__name__)
 _transport: httpx.BaseTransport | None = None
 
 
-class GoogleError(Exception):
+class GoogleError(http.ProviderAPIError):
     """Google could not be reached or returned an unexpected response."""
 
 
-class GoogleAuthError(GoogleError):
+class GoogleAuthError(GoogleError, http.ProviderAuthError):
     """Google rejected the credentials; the user has to authorize again."""
 
 
-class GoogleNotFoundError(GoogleError):
+class GoogleNotFoundError(GoogleError, http.ProviderNotFoundError):
     """The requested resource does not exist in the account."""
-
-
-@dataclass(frozen=True)
-class TokenResponse:
-    access_token: str
-    expires_in: int
-    scope: str
-    refresh_token: str | None
 
 
 def _client() -> httpx.Client:
     return httpx.Client(transport=_transport, timeout=_TIMEOUT_SECONDS)
 
 
-def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:
+def _is_rate_limited(response: httpx.Response) -> bool:
+    if response.status_code == 429:
+        return True
+    if response.status_code != 403:
+        return False
     try:
-        with _client() as client:
-            return client.request(method, url, **kwargs)
-    except httpx.HTTPError as exc:
-        raise GoogleError(f"Google request failed: {type(exc).__name__}") from exc
+        errors = response.json().get("error", {}).get("errors", [])
+    except (ValueError, AttributeError):
+        return False
+    return any(isinstance(e, dict) and e.get("reason") in _RATE_LIMIT_REASONS for e in errors)
+
+
+def _send(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx.Response:
+    return http.send(
+        client, method, url, error=GoogleError, is_rate_limited=_is_rate_limited, **kwargs
+    )
+
+
+def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:
+    with _client() as client:
+        return _send(client, method, url, **kwargs)
 
 
 def build_authorization_url(state: str) -> str:
@@ -129,15 +151,23 @@ def revoke_token(token: str) -> bool:
         return False
 
 
-def _get(
-    client: httpx.Client, url: str, access_token: str, params: dict[str, Any] | None = None
+def _call(
+    client: httpx.Client,
+    method: str,
+    url: str,
+    access_token: str,
+    *,
+    params: dict[str, Any] | None = None,
+    json: dict[str, Any] | None = None,
 ) -> Any:
-    try:
-        response = client.get(
-            url, params=params, headers={"Authorization": f"Bearer {access_token}"}
-        )
-    except httpx.HTTPError as exc:
-        raise GoogleError(f"Google request failed: {type(exc).__name__}") from exc
+    response = _send(
+        client,
+        method,
+        url,
+        params=params,
+        json=json,
+        headers={"Authorization": f"Bearer {access_token}"},
+    )
     if response.status_code == 401:
         raise GoogleAuthError("Google rejected the access token")
     if response.status_code == 404:
@@ -147,6 +177,12 @@ def _get(
         logger.warning("Google API returned %s for %s", response.status_code, url)
         raise GoogleError(f"Google API returned {response.status_code}")
     return response.json()
+
+
+def _get(
+    client: httpx.Client, url: str, access_token: str, params: dict[str, Any] | None = None
+) -> Any:
+    return _call(client, "GET", url, access_token, params=params)
 
 
 def _authorized_get(url: str, access_token: str, params: dict[str, Any] | None = None) -> Any:
@@ -179,6 +215,37 @@ def list_events(access_token: str, *, time_min: datetime, time_max: datetime) ->
             break
         params["pageToken"] = page_token
     return events
+
+
+def create_event(access_token: str, event: dict[str, Any]) -> dict:
+    """Create an event in the primary calendar and return it as Google stored it."""
+    with _client() as client:
+        return _call(client, "POST", EVENTS_URL, access_token, json=event)
+
+
+def _event_url(event_id: str) -> str:
+    return f"{EVENTS_URL}/{quote(event_id, safe='')}"
+
+
+def get_event(access_token: str, event_id: str) -> dict:
+    """Return one event of the primary calendar. Raises `GoogleNotFoundError` if it is gone."""
+    return _authorized_get(_event_url(event_id), access_token)
+
+
+def patch_event(access_token: str, event_id: str, changes: dict[str, Any]) -> dict:
+    """Change the given fields of an event and return it as Google stored it.
+
+    Google is asked not to notify anyone, so the change never reaches other people by email.
+    """
+    with _client() as client:
+        return _call(
+            client,
+            "PATCH",
+            _event_url(event_id),
+            access_token,
+            params={"sendUpdates": "none"},
+            json=changes,
+        )
 
 
 # --- Gmail -----------------------------------------------------------------------
@@ -285,6 +352,25 @@ def _to_message(raw: dict, *, with_body: bool) -> GmailMessage:
     )
 
 
+def _list_message_ids(client: httpx.Client, access_token: str, params: dict[str, Any]) -> list[str]:
+    listing = _get(client, MESSAGES_URL, access_token, params)
+    return [item["id"] for item in listing.get("messages", [])]
+
+
+def _get_summary(client: httpx.Client, access_token: str, message_id: str) -> GmailMessage | None:
+    try:
+        raw = _get(
+            client,
+            f"{MESSAGES_URL}/{message_id}",
+            access_token,
+            {"format": "metadata", "metadataHeaders": _SUMMARY_HEADERS},
+        )
+    except GoogleNotFoundError:
+        # Deleted between the listing and the read.
+        return None
+    return _to_message(raw, with_body=False)
+
+
 def list_messages(
     access_token: str, *, max_results: int, unread_only: bool = False, query: str | None = None
 ) -> list[GmailMessage]:
@@ -294,21 +380,22 @@ def list_messages(
     if search:
         params["q"] = search
     with _client() as client:
-        listing = _get(client, MESSAGES_URL, access_token, params)
-        messages = []
-        for item in listing.get("messages", []):
-            try:
-                raw = _get(
-                    client,
-                    f"{MESSAGES_URL}/{item['id']}",
-                    access_token,
-                    {"format": "metadata", "metadataHeaders": _SUMMARY_HEADERS},
-                )
-            except GoogleNotFoundError:
-                # Deleted between the listing and the read.
-                continue
-            messages.append(_to_message(raw, with_body=False))
-    return messages
+        ids = _list_message_ids(client, access_token, params)
+        if not ids:
+            return []
+        # One after another, these requests made the inbox take several seconds to load.
+        with ThreadPoolExecutor(max_workers=min(_MESSAGE_WORKERS, len(ids))) as pool:
+            found = list(pool.map(lambda i: _get_summary(client, access_token, i), ids))
+    return [message for message in found if message is not None]
+
+
+def count_unread(access_token: str, *, max_results: int) -> tuple[int, GmailMessage | None]:
+    """Count the unread messages of the inbox, up to `max_results`, and read the newest one."""
+    params = {"labelIds": "INBOX", "maxResults": max_results, "q": "is:unread"}
+    with _client() as client:
+        ids = _list_message_ids(client, access_token, params)
+        latest = _get_summary(client, access_token, ids[0]) if ids else None
+    return len(ids), latest
 
 
 def get_message(access_token: str, message_id: str) -> GmailMessage:

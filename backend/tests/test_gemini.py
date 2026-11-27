@@ -20,6 +20,7 @@ from app.models.interaction import Interaction
 from app.models.task import Task
 from app.models.user import User
 from app.models.user_settings import UserSettings
+from app.modules.ai import tools
 from app.modules.auth import service as auth_service
 from tests import fake_anthropic
 from tests.fake_anthropic import FakeAnthropic
@@ -278,16 +279,18 @@ def test_request_sent_to_gemini(chat: TestClient, fake_gemini: FakeGemini) -> No
         "get_calendar_events",
         "list_emails",
         "get_email",
+        "create_calendar_event",
+        "update_calendar_event",
         "create_task",
         "update_task",
         "set_task_status",
         "delete_task",
     ]
-    for declaration in declarations:
+    for declaration, tool in zip(declarations, tools.TOOLS, strict=True):
         schema = declaration.parameters_json_schema
         assert schema["type"] == "object"
         assert "additionalProperties" not in json.dumps(schema)
-        assert schema["required"] == list(schema["properties"])
+        assert schema["required"] == tool["input_schema"]["required"]
 
 
 def test_custom_instructions_reach_gemini(chat: TestClient, fake_gemini: FakeGemini) -> None:

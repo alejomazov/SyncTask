@@ -276,6 +276,21 @@ a:focus-visible {
   font-size: 0.78rem;
 }
 
+.nav-dot {
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-left: auto;
+  border-radius: 999px;
+  background: var(--color-primary);
+  animation: chat-mic-pulse 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-dot {
+    animation: none;
+  }
+}
+
 .sidebar-user {
   display: flex;
   align-items: center;
@@ -377,7 +392,7 @@ a:focus-visible {
     overflow-x: auto;
   }
 
-  .sidebar-nav a span:not(.nav-count) {
+  .sidebar-nav a span:not(.nav-count):not(.nav-dot) {
     display: none;
   }
 
@@ -790,6 +805,47 @@ a:focus-visible {
   font-size: 1.15rem;
 }
 
+.panel-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+
+.panel-heading h2 {
+  margin: 0;
+}
+
+.event-form {
+  padding: 1rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-small);
+}
+
+.event-form-check {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.9rem;
+}
+
+.event-form-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.event-form-fields label {
+  display: flex;
+  flex: 1 1 11rem;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  font-weight: 500;
+}
+
 .agenda-day h3 {
   margin: 1.2rem 0 0.4rem;
   font-size: 0.95rem;
@@ -835,6 +891,7 @@ a:focus-visible {
 }
 
 .task-form input,
+.task-form select,
 .task-form textarea {
   padding: 0.55rem 0.7rem;
   border: 1px solid var(--color-border);
@@ -1122,6 +1179,32 @@ a:focus-visible {
   border-radius: var(--radius-small);
   font: inherit;
   resize: none;
+}
+
+.chat-mic {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 0.8rem;
+}
+
+.chat-mic-active {
+  border-color: var(--color-error);
+  background: var(--color-error);
+  color: #fff;
+  animation: chat-mic-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes chat-mic-pulse {
+  50% {
+    opacity: 0.7;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-mic-active {
+    animation: none;
+  }
 }
 
 .action-card {

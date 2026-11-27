@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { mailService } from '../../services/mailService'
+import { mailAppLabel } from '../connections/labels'
 import type {
   MailAccountResult,
   MailMessage,
@@ -102,7 +103,8 @@ export default function MailPanel() {
       {data !== null && data.accounts.length === 0 && (
         <p className="muted">
           Aún no tienes cuentas conectadas.{' '}
-          <Link to="/connections">Conecta tu cuenta de Google</Link> para ver tus correos.
+          <Link to="/connections">Conecta tu cuenta de Google o de Microsoft</Link> para ver tus
+          correos.
         </p>
       )}
 
@@ -164,7 +166,7 @@ export default function MailPanel() {
                       </>
                     )}
                     <a href={message.html_link} target="_blank" rel="noreferrer">
-                      Abrir en Gmail
+                      Abrir en {mailAppLabel(message.provider)}
                     </a>
                   </div>
                 )}

@@ -12,6 +12,8 @@ class AuditAction(StrEnum):
     CONNECTION_CONNECTED = "connection.connected"
     CONNECTION_FAILED = "connection.failed"
     CONNECTION_DISCONNECTED = "connection.disconnected"
+    CALENDAR_EVENT_CREATED = "calendar.event_created"
+    CALENDAR_EVENT_UPDATED = "calendar.event_updated"
     TASK_CREATED = "task.created"
     TASK_UPDATED = "task.updated"
     TASK_COMPLETED = "task.completed"

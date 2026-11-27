@@ -9,10 +9,11 @@ from sqlalchemy.orm import Session
 
 from app.core import crypto
 from app.core.config import get_settings
+from app.integrations import http
 from app.integrations.google import client as google
+from app.integrations.microsoft import client as microsoft
 from app.models.connected_account import ConnectedAccount, ConnectionStatus, Provider
 
-_STATE_PURPOSE = "google_oauth"
 _STATE_TTL = timedelta(minutes=10)
 _EXPIRY_MARGIN = timedelta(seconds=60)
 
@@ -37,25 +38,32 @@ def as_utc(value: datetime) -> datetime:
 # --- OAuth state -----------------------------------------------------------------
 
 
-def create_oauth_state(user_id: uuid.UUID) -> str:
+def _state_purpose(provider: Provider) -> str:
+    return f"{provider.value}_oauth"
+
+
+def create_oauth_state(user_id: uuid.UUID, provider: Provider = Provider.GOOGLE) -> str:
     settings = get_settings()
     payload = {
         "sub": str(user_id),
-        "purpose": _STATE_PURPOSE,
+        "purpose": _state_purpose(provider),
         "nonce": secrets.token_urlsafe(16),
         "exp": datetime.now(UTC) + _STATE_TTL,
     }
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
-def is_valid_oauth_state(state: str, user_id: uuid.UUID) -> bool:
-    """True only if the state was issued by this server for this same user and has not expired."""
+def is_valid_oauth_state(
+    state: str, user_id: uuid.UUID, provider: Provider = Provider.GOOGLE
+) -> bool:
+    """True only if the state was issued by this server, for this same user and provider, and
+    has not expired."""
     settings = get_settings()
     try:
         payload = jwt.decode(state, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
     except jwt.InvalidTokenError:
         return False
-    return payload.get("purpose") == _STATE_PURPOSE and payload.get("sub") == str(user_id)
+    return payload.get("purpose") == _state_purpose(provider) and payload.get("sub") == str(user_id)
 
 
 # --- Connecting and disconnecting ------------------------------------------------
@@ -70,19 +78,42 @@ def connect_google_account(db: Session, *, user_id: uuid.UUID, code: str) -> Con
         account_email = google.get_account_email(tokens.access_token)
     except google.GoogleError as exc:
         raise AccountConnectionError(str(exc)) from exc
+    return _save_account(db, user_id, Provider.GOOGLE, account_email, tokens)
 
+
+def connect_microsoft_account(db: Session, *, user_id: uuid.UUID, code: str) -> ConnectedAccount:
+    try:
+        tokens = microsoft.exchange_code(code)
+        granted = tokens.scope.split()
+        if not {microsoft.CALENDAR_READ_SCOPE, microsoft.CALENDAR_WRITE_SCOPE} & set(granted):
+            # Microsoft has no endpoint to revoke a single token; it is simply not stored.
+            raise PermissionNotGrantedError
+        account_email = microsoft.get_account_email(tokens.access_token)
+    except microsoft.MicrosoftError as exc:
+        raise AccountConnectionError(str(exc)) from exc
+    return _save_account(db, user_id, Provider.MICROSOFT, account_email, tokens)
+
+
+def _save_account(
+    db: Session,
+    user_id: uuid.UUID,
+    provider: Provider,
+    account_email: str,
+    tokens: http.TokenResponse,
+) -> ConnectedAccount:
+    """Store the tokens of a newly authorized account, or of one connected again."""
     account = db.scalar(
         select(ConnectedAccount).where(
             ConnectedAccount.user_id == user_id,
-            ConnectedAccount.provider == Provider.GOOGLE.value,
+            ConnectedAccount.provider == provider.value,
             ConnectedAccount.account_email == account_email,
         )
     )
     if account is None:
         if tokens.refresh_token is None:
-            raise AccountConnectionError("Google did not return a refresh token")
+            raise AccountConnectionError(f"{provider.value} did not return a refresh token")
         account = ConnectedAccount(
-            user_id=user_id, provider=Provider.GOOGLE.value, account_email=account_email
+            user_id=user_id, provider=provider.value, account_email=account_email
         )
         db.add(account)
 
@@ -93,7 +124,7 @@ def connect_google_account(db: Session, *, user_id: uuid.UUID, code: str) -> Con
     return account
 
 
-def _store_tokens(account: ConnectedAccount, tokens: google.TokenResponse) -> None:
+def _store_tokens(account: ConnectedAccount, tokens: http.TokenResponse) -> None:
     account.access_token_encrypted = crypto.encrypt(tokens.access_token)
     if tokens.refresh_token:
         account.refresh_token_encrypted = crypto.encrypt(tokens.refresh_token)
@@ -108,11 +139,17 @@ def disconnect_account(db: Session, account: ConnectedAccount) -> bool:
     Returns whether the provider confirmed the revocation; the tokens are deleted either way.
     """
     revoked = False
-    try:
-        token = crypto.decrypt(account.refresh_token_encrypted or account.access_token_encrypted)
-        revoked = google.revoke_token(token)
-    except crypto.DecryptionError:
-        pass
+    # Microsoft offers no endpoint to revoke the tokens of a single application: they are
+    # deleted here, and the user can remove the app at https://myapps.microsoft.com or
+    # https://account.live.com/consent/Manage.
+    if account.provider == Provider.GOOGLE.value:
+        try:
+            token = crypto.decrypt(
+                account.refresh_token_encrypted or account.access_token_encrypted
+            )
+            revoked = google.revoke_token(token)
+        except crypto.DecryptionError:
+            pass
 
     db.delete(account)
     db.commit()
@@ -165,11 +202,16 @@ def _mark_needs_reauth(db: Session, account: ConnectedAccount) -> None:
 
 def refresh_account_token(db: Session, account: ConnectedAccount) -> str:
     """Obtain and store a new access token. Marks the account for reauthorization on failure."""
+    refresh = (
+        microsoft.refresh_access_token
+        if account.provider == Provider.MICROSOFT.value
+        else google.refresh_access_token
+    )
     try:
         if account.refresh_token_encrypted is None:
-            raise google.GoogleAuthError("No refresh token stored")
-        tokens = google.refresh_access_token(crypto.decrypt(account.refresh_token_encrypted))
-    except (google.GoogleAuthError, crypto.DecryptionError) as exc:
+            raise http.ProviderAuthError("No refresh token stored")
+        tokens = refresh(crypto.decrypt(account.refresh_token_encrypted))
+    except (http.ProviderAuthError, crypto.DecryptionError) as exc:
         _mark_needs_reauth(db, account)
         raise ReauthorizationRequiredError from exc
 
@@ -192,8 +234,8 @@ def get_access_token(db: Session, account: ConnectedAccount) -> str:
         raise ReauthorizationRequiredError from exc
 
 
-def call_google[T](db: Session, account: ConnectedAccount, call: Callable[[str], T]) -> T:
-    """Run a Google API call with the account's access token.
+def call_provider[T](db: Session, account: ConnectedAccount, call: Callable[[str], T]) -> T:
+    """Run a Google or Microsoft API call with the account's access token.
 
     The token may have been invalidated before its expiry, so a rejected call is tried once
     more with a fresh one before the account is marked for reauthorization.
@@ -201,10 +243,10 @@ def call_google[T](db: Session, account: ConnectedAccount, call: Callable[[str],
     access_token = get_access_token(db, account)
     try:
         return call(access_token)
-    except google.GoogleAuthError:
+    except http.ProviderAuthError:
         access_token = refresh_account_token(db, account)
         try:
             return call(access_token)
-        except google.GoogleAuthError as exc:
+        except http.ProviderAuthError as exc:
             _mark_needs_reauth(db, account)
             raise ReauthorizationRequiredError from exc

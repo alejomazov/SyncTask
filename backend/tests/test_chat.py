@@ -16,7 +16,7 @@ from app.models.audit_log import AuditLog
 from app.models.interaction import Interaction
 from app.models.task import Task
 from app.models.user import User
-from app.modules.ai import assistant
+from app.modules.ai import assistant, tools
 from app.modules.auth import service as auth_service
 from tests.fake_anthropic import FakeAnthropic, api_error, connection_error, reply
 
@@ -182,10 +182,22 @@ def test_request_sent_to_claude(chat: TestClient, fake_claude: FakeAnthropic) ->
     assert "confirmar" in request["system"]
     assert VALID_KEY not in request["system"]
     for tool in request["tools"]:
-        assert tool["strict"] is True
         assert tool["input_schema"]["additionalProperties"] is False
-        assert tool["input_schema"]["required"] == list(tool["input_schema"]["properties"])
+        if tool["strict"]:
+            assert tool["input_schema"]["required"] == list(tool["input_schema"]["properties"])
     assert "temperature" not in request
+
+
+def test_strict_tools_stay_within_anthropics_union_limit() -> None:
+    # Above the limit Anthropic rejects every request with a 400, whatever the instruction.
+    unions = [
+        (tool["name"], name)
+        for tool in tools.TOOLS
+        if tool["strict"]
+        for name, schema in tool["input_schema"]["properties"].items()
+        if "anyOf" in schema or isinstance(schema.get("type"), list)
+    ]
+    assert len(unions) <= tools.MAX_STRICT_UNION_PARAMETERS, unions
 
 
 def test_chat_uses_the_model_chosen_by_the_user(

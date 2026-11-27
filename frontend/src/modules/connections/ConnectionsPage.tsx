@@ -4,19 +4,36 @@ import { useSearchParams } from 'react-router-dom'
 import { ApiError } from '../../services/apiClient'
 import { connectionsService } from '../../services/connectionsService'
 import type { ConnectedAccount } from '../../types/connections'
-import { providerLabel, STATUS_LABELS } from './labels'
+import { type Provider, providerLabel, STATUS_LABELS } from './labels'
 
-const RESULT_MESSAGES: Record<string, { text: string; ok: boolean }> = {
-  connected: { text: 'La cuenta de Google quedó conectada.', ok: true },
-  denied: {
-    text: 'No se conectó la cuenta: es necesario autorizar el acceso de lectura al calendario.',
-    ok: false,
-  },
-  session_expired: {
-    text: 'Tu sesión expiró durante la autorización. Inténtalo nuevamente.',
-    ok: false,
-  },
-  error: { text: 'No se pudo conectar la cuenta de Google. Inténtalo nuevamente.', ok: false },
+const PROVIDERS: Provider[] = ['google', 'microsoft']
+
+function resultMessage(provider: Provider, result: string): { text: string; ok: boolean } {
+  const name = providerLabel(provider)
+  switch (result) {
+    case 'connected':
+      return { text: `La cuenta de ${name} quedó conectada.`, ok: true }
+    case 'denied':
+      return {
+        text: 'No se conectó la cuenta: es necesario autorizar el acceso al calendario.',
+        ok: false,
+      }
+    case 'session_expired':
+      return {
+        text: 'Tu sesión expiró durante la autorización. Inténtalo nuevamente.',
+        ok: false,
+      }
+    default:
+      return { text: `No se pudo conectar la cuenta de ${name}. Inténtalo nuevamente.`, ok: false }
+  }
+}
+
+/** Permissions the account was connected without; one authorization grants all of them. */
+function missingPermissions(account: ConnectedAccount): string[] {
+  const missing = []
+  if (!account.mail_enabled) missing.push('de correo')
+  if (!account.calendar_write_enabled) missing.push('para crear eventos')
+  return missing
 }
 
 export default function ConnectionsPage() {
@@ -37,29 +54,35 @@ export default function ConnectionsPage() {
     void load()
   }, [load])
 
-  // Google sends the browser back here with the outcome in the query string.
+  // The provider sends the browser back here with the outcome in the query string,
+  // for example ?microsoft=connected.
   useEffect(() => {
-    const result = searchParams.get('google')
-    if (result === null) return
-    setMessage(RESULT_MESSAGES[result] ?? RESULT_MESSAGES.error)
+    const provider = PROVIDERS.find((p) => searchParams.get(p) !== null)
+    if (provider === undefined) return
+    setMessage(resultMessage(provider, searchParams.get(provider) ?? 'error'))
     setSearchParams({}, { replace: true })
   }, [searchParams, setSearchParams])
 
-  async function connectGoogle() {
+  async function connect(provider: Provider) {
+    const name = providerLabel(provider)
     setBusy(true)
     setMessage(null)
     try {
-      window.location.assign(await connectionsService.googleAuthorizationUrl())
+      window.location.assign(await connectionsService.authorizationUrl(provider))
     } catch (err) {
       setBusy(false)
       setMessage({
         text:
           err instanceof ApiError && err.status === 503
-            ? 'La integración con Google aún no está configurada en el servidor.'
-            : 'No se pudo iniciar la conexión con Google.',
+            ? `La integración con ${name} aún no está configurada en el servidor.`
+            : `No se pudo iniciar la conexión con ${name}.`,
         ok: false,
       })
     }
+  }
+
+  function reconnect(account: ConnectedAccount) {
+    void connect(account.provider === 'microsoft' ? 'microsoft' : 'google')
   }
 
   async function disconnect(account: ConnectedAccount) {
@@ -84,13 +107,17 @@ export default function ConnectionsPage() {
     <>
       <h1>Cuentas conectadas</h1>
       <p className="muted">
-        Conecta tus cuentas para ver tu agenda y tus correos en el panel. SyncTask solo solicita
-        permiso de lectura del calendario y del correo, y nunca conoce tu contraseña.
+        Conecta tus cuentas de Google (Google Calendar y Gmail) y de Microsoft (Outlook) para ver tu
+        agenda y tus correos en el panel. SyncTask solicita permiso para leer tu calendario y tu
+        correo y para crear y editar eventos en tu calendario, y nunca conoce tu contraseña.
       </p>
 
       <div className="toolbar">
-        <button type="button" disabled={busy} onClick={() => void connectGoogle()}>
+        <button type="button" disabled={busy} onClick={() => void connect('google')}>
           Conectar cuenta de Google
+        </button>
+        <button type="button" disabled={busy} onClick={() => void connect('microsoft')}>
+          Conectar cuenta de Microsoft
         </button>
       </div>
 
@@ -128,22 +155,25 @@ export default function ConnectionsPage() {
                   >
                     {STATUS_LABELS[account.status]}
                   </span>
-                  {account.status === 'active' && !account.mail_enabled && (
-                    <>
-                      {' '}
-                      <span className="badge badge-off">Falta permiso de correo</span>
-                    </>
-                  )}
+                  {account.status === 'active' &&
+                    missingPermissions(account).map((permission) => (
+                      <span key={permission}>
+                        {' '}
+                        <span className="badge badge-off">Falta permiso {permission}</span>
+                      </span>
+                    ))}
                 </td>
                 <td className="cell-actions">
                   {account.status === 'needs_reauth' ? (
-                    <button type="button" disabled={busy} onClick={() => void connectGoogle()}>
+                    <button type="button" disabled={busy} onClick={() => reconnect(account)}>
                       Reconectar
                     </button>
                   ) : (
-                    !account.mail_enabled && (
-                      <button type="button" disabled={busy} onClick={() => void connectGoogle()}>
-                        Dar permiso de correo
+                    missingPermissions(account).length > 0 && (
+                      <button type="button" disabled={busy} onClick={() => reconnect(account)}>
+                        {missingPermissions(account).length > 1
+                          ? 'Dar permisos que faltan'
+                          : `Dar permiso ${missingPermissions(account)[0]}`}
                       </button>
                     )
                   )}{' '}

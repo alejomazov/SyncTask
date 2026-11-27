@@ -131,8 +131,8 @@ export default function TodayPage() {
   const upcomingEvents = (events ?? []).filter(
     (event) => !event.all_day && eventStart(event) >= now,
   )
-  const unreadCount = unread?.messages.length ?? null
-  const latestUnread = unread?.messages[0] ?? null
+  const unreadCount = unread?.count ?? null
+  const latestUnread = unread?.latest ?? null
   const loading = events === null || tasks === null
   const firstName = user?.full_name.trim().split(/\s+/)[0] ?? ''
 
@@ -226,8 +226,9 @@ export default function TodayPage() {
                 'No hay reuniones ni tareas para hoy.'
               ) : (
                 <>
-                  No hay tareas para hoy. <Link to="/connections">Conecta tu cuenta de Google</Link>{' '}
-                  para ver tus reuniones.
+                  No hay tareas para hoy.{' '}
+                  <Link to="/connections">Conecta tu cuenta de Google o de Microsoft</Link> para ver
+                  tus reuniones.
                 </>
               )}
             </p>
