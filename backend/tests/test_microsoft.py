@@ -5,7 +5,7 @@ import json
 from collections.abc import Generator
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import httpx
 import pytest
@@ -30,7 +30,8 @@ from tests.test_google_calendar import connect as connect_google
 
 GRANTED = (
     "openid email offline_access https://graph.microsoft.com/User.Read "
-    "https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Mail.Read"
+    "https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Mail.Read "
+    "https://graph.microsoft.com/Mail.Send"
 )
 OUTLOOK_ID = "AAMkAGI2THVSAAA=/x+y"
 
@@ -50,6 +51,10 @@ class FakeMicrosoft:
         self.patched_events: list[dict] = []
         self.messages: list[dict] = []
         self.unread_count = 0
+        # (action, event id, body) of each answer to an invitation.
+        self.responses: list[tuple[str, str, dict]] = []
+        # (url, body) of each email sent or answered.
+        self.sent: list[tuple[str, dict]] = []
         self.graph_status = 200
         self.requests: list[httpx.Request] = []
         self._issued = 0
@@ -100,7 +105,19 @@ class FakeMicrosoft:
             self.created_events.append(event)
             return httpx.Response(201, json=event)
         if url.startswith(f"{microsoft.EVENTS_URL}/"):
-            return self._event_by_id(request, unquote(url.rsplit("/", 1)[1]))
+            # The id is percent-encoded, so a "/" left separates the id from an action.
+            encoded_id, _, action = url.removeprefix(f"{microsoft.EVENTS_URL}/").partition("/")
+            event_id = unquote(encoded_id)
+            if action:
+                assert request.method == "POST"
+                self.responses.append((action, event_id, json.loads(request.content)))
+                return httpx.Response(202)
+            return self._event_by_id(request, event_id)
+        if url == f"{microsoft.ME_URL}/sendMail" or (
+            request.method == "POST" and url.startswith(f"{microsoft.MESSAGES_URL}/")
+        ):
+            self.sent.append((url, json.loads(request.content)))
+            return httpx.Response(202)
         if url == microsoft.INBOX_URL:
             return httpx.Response(200, json={"unreadItemCount": self.unread_count})
         if url == microsoft.INBOX_MESSAGES_URL:
@@ -264,6 +281,7 @@ def test_authorize_builds_the_consent_url(ana_client: TestClient) -> None:
         "User.Read",
         "Calendars.ReadWrite",
         "Mail.Read",
+        "Mail.Send",
     }
 
 
@@ -291,6 +309,7 @@ def test_callback_stores_encrypted_tokens(
         "User.Read",
         "Calendars.ReadWrite",
         "Mail.Read",
+        "Mail.Send",
     ]
     assert crypto.decrypt(account.access_token_encrypted) == "ms-access-1"
     assert crypto.decrypt(account.refresh_token_encrypted or "") == "ms-refresh-1"
@@ -436,7 +455,10 @@ def test_outlook_and_google_events_are_merged_in_order(
     assert meeting["start"] == "2026-10-20T19:00:00+00:00"
     assert meeting["location"] == "Sala 2"
     assert meeting["editable"] is True
-    assert shared["editable"] is False
+    assert (meeting["guest_count"], meeting["my_response"]) == (0, None)
+    # Organized by the user, with a guest: it can be edited, and the guest is told.
+    assert shared["editable"] is True
+    assert shared["guest_count"] == 1
     [view] = fake_microsoft.calls_to(microsoft.CALENDAR_VIEW_URL)
     assert view.headers["Prefer"] == 'outlook.timezone="UTC"'
     assert view.url.params["startDateTime"] == "2026-10-20T00:00:00+00:00"
@@ -659,3 +681,96 @@ def test_assistant_creates_an_event_in_outlook(
     assert event["action"]["status"] == "executed"
     assert "calendario de ana.soto@outlook.com" in event["action"]["summary"]
     assert len(fake_microsoft.created_events) == 1
+
+
+# --- Invitations and sending -----------------------------------------------------
+
+
+def test_outlook_invitation_is_accepted(
+    connected: TestClient, db: Session, fake_microsoft: FakeMicrosoft
+) -> None:
+    fake_microsoft.events = [
+        outlook_event(
+            "AAMkAG=/inv+1",
+            isOrganizer=False,
+            organizer={"emailAddress": {"address": "Jefe@Empresa.cl"}},
+            responseStatus={"response": "notResponded"},
+            attendees=[{"emailAddress": {"address": "ana.soto@outlook.com"}}],
+        )
+    ]
+    listed = connected.get(
+        "/calendar/events", params={"from": "2026-10-20T00:00:00Z", "to": "2026-10-21T00:00:00Z"}
+    ).json()["events"]
+    [event] = listed
+    assert (event["editable"], event["my_response"]) == (False, "needs_action")
+    assert event["organizer_email"] == "jefe@empresa.cl"
+
+    response = connected.post(
+        f"/calendar/events/{account_id(db)}/AAMkAG=/inv+1/response",
+        json={"response": "tentative", "comment": "Llego tarde"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["my_response"] == "tentative"
+    assert fake_microsoft.responses == [
+        ("tentativelyAccept", "AAMkAG=/inv+1", {"comment": "Llego tarde", "sendResponse": True})
+    ]
+
+
+def test_outlook_meeting_with_guests_is_edited(
+    connected: TestClient, fake_microsoft: FakeMicrosoft, db: Session
+) -> None:
+    fake_microsoft.events = [
+        outlook_event(attendees=[{"emailAddress": {"address": "jefe@empresa.cl"}}])
+    ]
+
+    response = connected.patch(f"/calendar/events/{account_id(db)}/ms-1", json={"title": "X"})
+
+    assert response.status_code == 200
+    assert fake_microsoft.patched_events == [{"subject": "X"}]
+
+
+def test_email_is_sent_from_outlook(
+    connected: TestClient, db: Session, fake_microsoft: FakeMicrosoft
+) -> None:
+    response = connected.post(
+        "/mail/messages",
+        json={"to": ["juan@example.com"], "subject": "Hola", "body": "Te escribo."},
+    )
+
+    assert response.status_code == 201
+    [(url, body)] = fake_microsoft.sent
+    assert url == f"{microsoft.ME_URL}/sendMail"
+    assert body == {
+        "message": {
+            "subject": "Hola",
+            "body": {"contentType": "Text", "content": "Te escribo."},
+            "toRecipients": [{"emailAddress": {"address": "juan@example.com"}}],
+            "ccRecipients": [],
+        },
+        "saveToSentItems": True,
+    }
+
+
+def test_outlook_email_is_answered_to_everyone(
+    connected: TestClient, db: Session, fake_microsoft: FakeMicrosoft
+) -> None:
+    fake_microsoft.messages = [
+        {
+            **outlook_message(),
+            "ccRecipients": [{"emailAddress": {"address": "jefa@proveedor.cl"}}],
+        }
+    ]
+
+    response = connected.post(
+        f"/mail/messages/{account_id(db)}/{OUTLOOK_ID}/reply",
+        json={"body": "Gracias <3\nAna", "reply_all": True},
+    )
+
+    assert response.status_code == 201
+    assert response.json()["to"] == ["ventas@proveedor.cl"]
+    assert response.json()["cc"] == ["jefa@proveedor.cl"]
+    assert response.json()["subject"] == "Re: Factura de octubre"
+    [(url, body)] = fake_microsoft.sent
+    assert url == f"{microsoft.MESSAGES_URL}/{quote(OUTLOOK_ID, safe='')}/replyAll"
+    assert body == {"comment": "Gracias &lt;3<br>Ana"}

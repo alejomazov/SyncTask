@@ -171,17 +171,29 @@ def test_missing_event_is_reported(ana_client: TestClient, meeting: dict[str, An
     assert response.json()["detail"] == "event_not_found"
 
 
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {"attendees": [{"email": "juan@example.com"}, {"email": "ana@x.com", "self": True}]},
-        {"organizer": {"email": "jefe@empresa.cl"}},
-    ],
-)
-def test_shared_meetings_are_not_edited(
-    ana_client: TestClient, db: Session, fake_google: FakeGoogle, extra: dict[str, Any]
+def test_meeting_with_guests_is_edited_and_the_guests_told(
+    ana_client: TestClient, db: Session, fake_google: FakeGoogle
 ) -> None:
-    fake_google.events = [thesis_meeting(**extra)]
+    fake_google.events = [thesis_meeting(attendees=[{"email": "juan@example.com"}])]
+
+    response = ana_client.patch(url(ana_client), json={"title": "Tesis"})
+
+    assert response.status_code == 200
+    assert response.json()["guest_count"] == 1
+    [patch] = [r for r in fake_google.requests if r.method == "PATCH"]
+    assert patch.url.params["sendUpdates"] == "all"
+    assert len(update_audits(db)) == 1
+
+
+def test_meetings_organized_by_someone_else_are_not_edited(
+    ana_client: TestClient, db: Session, fake_google: FakeGoogle
+) -> None:
+    fake_google.events = [
+        thesis_meeting(
+            organizer={"email": "jefe@empresa.cl"},
+            attendees=[{"email": "ana.personal@gmail.com", "self": True}],
+        )
+    ]
 
     response = ana_client.patch(url(ana_client), json={"title": "X"})
 
@@ -220,7 +232,7 @@ def test_listed_events_say_whether_they_can_be_edited(
 ) -> None:
     fake_google.events = [
         thesis_meeting(),
-        thesis_meeting(id="shared", attendees=[{"email": "juan@example.com"}]),
+        thesis_meeting(id="shared", organizer={"email": "jefe@empresa.cl"}),
     ]
 
     events = ana_client.get(
@@ -303,7 +315,7 @@ def test_automatic_mode_edits_right_away(
 def test_assistant_is_told_when_the_event_cannot_be_edited(
     chat: TestClient, fake_claude: FakeAnthropic, fake_google: FakeGoogle
 ) -> None:
-    fake_google.events = [thesis_meeting(attendees=[{"email": "juan@example.com"}])]
+    fake_google.events = [thesis_meeting(organizer={"email": "jefe@empresa.cl"})]
     fake_claude.script = [
         reply("", [("update_calendar_event", call(title="Otra"))]),
         reply("", [("update_calendar_event", call(event_id="nope", title="Otra"))]),

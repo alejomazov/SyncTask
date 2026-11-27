@@ -8,7 +8,9 @@ import type {
   MailMessage,
   MailMessageDetail,
   MailMessagesResponse,
+  MailSent,
 } from '../../types/mail'
+import { ComposeForm, ReplyForm, sentLabel } from './MailForms'
 
 const MESSAGE_LIMIT = 20
 
@@ -56,6 +58,10 @@ export default function MailPanel() {
   const [data, setData] = useState<MailMessagesResponse | null>(null)
   const [failed, setFailed] = useState(false)
   const [open, setOpen] = useState<OpenMessage | null>(null)
+  const [composing, setComposing] = useState(false)
+  // Whether the open message is being answered, and to whom.
+  const [replying, setReplying] = useState<'sender' | 'all' | null>(null)
+  const [sent, setSent] = useState<MailSent | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -74,6 +80,7 @@ export default function MailPanel() {
 
   async function toggle(message: MailMessage) {
     const key = messageKey(message)
+    setReplying(null)
     if (open?.key === key) {
       setOpen(null)
       return
@@ -87,11 +94,54 @@ export default function MailPanel() {
     }
   }
 
+  function handleSent(result: MailSent) {
+    setComposing(false)
+    setReplying(null)
+    setSent(result)
+  }
+
   const readable = data?.accounts.some((account) => account.error === null) ?? false
+  const senders =
+    data?.accounts.filter((account) => account.status === 'active' && account.send_enabled) ?? []
+  const canSend = new Set(senders.map((account) => account.account_id))
+  const missingSend =
+    data !== null &&
+    senders.length === 0 &&
+    data.accounts.some((account) => account.status === 'active')
 
   return (
     <section className="panel">
-      <h2>Correos recientes</h2>
+      <div className="panel-heading">
+        <h2>Correos recientes</h2>
+        {senders.length > 0 && !composing && (
+          <button
+            type="button"
+            onClick={() => {
+              setSent(null)
+              setComposing(true)
+            }}
+          >
+            Redactar
+          </button>
+        )}
+      </div>
+
+      {missingSend && (
+        <p className="notice">
+          Para enviar y responder correos desde SyncTask falta un permiso.{' '}
+          <Link to="/connections">Dalo en Conexiones</Link>.
+        </p>
+      )}
+
+      {composing && (
+        <ComposeForm accounts={senders} onSent={handleSent} onCancel={() => setComposing(false)} />
+      )}
+
+      {sent && (
+        <p className="form-success" role="status">
+          {sentLabel(sent)}
+        </p>
+      )}
 
       {failed && (
         <p className="form-error" role="alert">
@@ -162,6 +212,41 @@ export default function MailPanel() {
                         <pre>{open.detail.body || '(Este correo no tiene texto.)'}</pre>
                         {open.detail.body_truncated && (
                           <p className="muted">El correo es más largo; se muestra el comienzo.</p>
+                        )}
+                      </>
+                    )}
+                    {open.detail !== null && canSend.has(message.account_id) && (
+                      <>
+                        {replying === null ? (
+                          <span className="mail-actions">
+                            <button
+                              type="button"
+                              className="button-small"
+                              onClick={() => {
+                                setSent(null)
+                                setReplying('sender')
+                              }}
+                            >
+                              Responder
+                            </button>
+                            <button
+                              type="button"
+                              className="button-small button-secondary"
+                              onClick={() => {
+                                setSent(null)
+                                setReplying('all')
+                              }}
+                            >
+                              Responder a todos
+                            </button>
+                          </span>
+                        ) : (
+                          <ReplyForm
+                            message={message}
+                            replyAll={replying === 'all'}
+                            onSent={handleSent}
+                            onCancel={() => setReplying(null)}
+                          />
                         )}
                       </>
                     )}

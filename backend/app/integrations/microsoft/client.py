@@ -1,10 +1,13 @@
 """Thin HTTP client for Microsoft identity platform (OAuth 2.0) and Microsoft Graph (RF03).
 
-Covers what SyncTask uses of Outlook: the calendar (read, create and edit events) and the inbox
-(read only). Personal and work or school accounts are both accepted.
+Covers what SyncTask uses of Outlook: the calendar (read, create and edit events, answer
+invitations) and the mail (read the inbox, send and reply). Personal and work or school
+accounts are both accepted.
 """
 
+import html
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -27,16 +30,30 @@ MESSAGES_URL = f"{GRAPH_URL}/me/messages"
 CALENDAR_READ_SCOPE = "Calendars.Read"
 CALENDAR_WRITE_SCOPE = "Calendars.ReadWrite"
 MAIL_READ_SCOPE = "Mail.Read"
-# Minimal permissions (RNF07): read the profile, read and write the calendar, read the mail.
+MAIL_SEND_SCOPE = "Mail.Send"
+# Minimal permissions (RNF07): read the profile, read and write the calendar, read and send mail.
 # offline_access returns a refresh token, so the user does not have to sign in again each hour.
-SCOPES = ["openid", "email", "offline_access", "User.Read", CALENDAR_WRITE_SCOPE, MAIL_READ_SCOPE]
+SCOPES = [
+    "openid",
+    "email",
+    "offline_access",
+    "User.Read",
+    CALENDAR_WRITE_SCOPE,
+    MAIL_READ_SCOPE,
+    MAIL_SEND_SCOPE,
+]
 
 _GRAPH_SCOPE_PREFIX = "https://graph.microsoft.com/"
 _TIMEOUT_SECONDS = 10
 _MAX_EVENT_PAGES = 5
 _EVENT_PAGE_SIZE = 100
 _MAX_BODY_CHARS = 15_000
-_EVENT_FIELDS = "id,subject,start,end,isAllDay,location,webLink,isCancelled,isOrganizer,attendees"
+_EVENT_FIELDS = (
+    "id,subject,start,end,isAllDay,location,webLink,isCancelled,isOrganizer,attendees,"
+    "organizer,responseStatus"
+)
+# What SyncTask calls each answer to an invitation, and the Graph action that gives it.
+_RESPONSE_ACTIONS = {"accepted": "accept", "declined": "decline", "tentative": "tentativelyAccept"}
 _MESSAGE_FIELDS = (
     "id,conversationId,subject,from,toRecipients,bodyPreview,receivedDateTime,isRead,webLink"
 )
@@ -179,6 +196,9 @@ def _call(
     if not 200 <= response.status_code < 300:
         logger.warning("Microsoft Graph returned %s for %s", response.status_code, url)
         raise MicrosoftError(f"Microsoft Graph returned {response.status_code}")
+    if response.status_code in (202, 204) or not response.content:
+        # Sending mail and answering invitations return no body.
+        return {}
     return response.json()
 
 
@@ -235,9 +255,21 @@ def get_event(access_token: str, event_id: str) -> dict:
 def patch_event(access_token: str, event_id: str, changes: dict[str, Any]) -> dict:
     """Change the given fields of an event and return it as Microsoft stored it.
 
-    SyncTask only edits events without guests, so no one receives an update.
+    When the event has guests, Outlook sends them the update.
     """
     return _call("PATCH", _event_url(event_id), access_token, json=changes, prefer=_UTC_PREFERENCE)
+
+
+def respond_to_event(
+    access_token: str, event_id: str, response: str, comment: str | None = None
+) -> None:
+    """Accept, decline or tentatively accept an invitation; the organizer receives the answer."""
+    _call(
+        "POST",
+        f"{_event_url(event_id)}/{_RESPONSE_ACTIONS[response]}",
+        access_token,
+        json={"comment": comment or "", "sendResponse": True},
+    )
 
 
 # --- Mail --------------------------------------------------------------------------
@@ -257,6 +289,10 @@ class OutlookMessage:
     # Plain text of the message; only filled when the full message is requested.
     body: str | None = None
     body_truncated: bool = False
+    to_addresses: tuple[str, ...] = ()
+    # Only filled when the full message is requested.
+    cc_addresses: tuple[str, ...] = ()
+    reply_to: str = ""
 
 
 def _address(entry: dict | None) -> tuple[str, str]:
@@ -277,6 +313,7 @@ def _to_message(raw: dict, *, with_body: bool) -> OutlookMessage:
         truncated = len(full) > _MAX_BODY_CHARS
         body = full[:_MAX_BODY_CHARS]
     received = raw.get("receivedDateTime") or "1970-01-01T00:00:00Z"
+    reply_to = [address for _, address in map(_address, raw.get("replyTo") or []) if address]
     return OutlookMessage(
         id=raw["id"],
         sender_name=sender_name,
@@ -289,7 +326,14 @@ def _to_message(raw: dict, *, with_body: bool) -> OutlookMessage:
         web_link=raw.get("webLink", ""),
         body=body,
         body_truncated=truncated,
+        to_addresses=_address_list(raw.get("toRecipients")),
+        cc_addresses=_address_list(raw.get("ccRecipients")),
+        reply_to=reply_to[0] if reply_to else "",
     )
+
+
+def _address_list(entries: list[dict] | None) -> tuple[str, ...]:
+    return tuple(address for _, address in map(_address, entries or []) if address)
 
 
 def list_messages(
@@ -328,7 +372,46 @@ def get_message(access_token: str, message_id: str) -> OutlookMessage:
         "GET",
         f"{MESSAGES_URL}/{quote(message_id, safe='')}",
         access_token,
-        params={"$select": f"{_MESSAGE_FIELDS},body"},
+        params={"$select": f"{_MESSAGE_FIELDS},body,ccRecipients,replyTo"},
         prefer='outlook.body-content-type="text"',
     )
     return _to_message(raw, with_body=True)
+
+
+def _recipients(addresses: Sequence[str]) -> list[dict]:
+    return [{"emailAddress": {"address": address}} for address in addresses]
+
+
+def send_mail(
+    access_token: str, *, to: Sequence[str], cc: Sequence[str], subject: str, body: str
+) -> None:
+    """Send a plain-text message from the account; Outlook keeps a copy in the sent folder."""
+    _call(
+        "POST",
+        f"{ME_URL}/sendMail",
+        access_token,
+        json={
+            "message": {
+                "subject": subject,
+                "body": {"contentType": "Text", "content": body},
+                "toRecipients": _recipients(to),
+                "ccRecipients": _recipients(cc),
+            },
+            "saveToSentItems": True,
+        },
+    )
+
+
+def reply_to_message(access_token: str, message_id: str, *, body: str, reply_all: bool) -> None:
+    """Answer a message in its conversation, to the sender or to everyone in it.
+
+    Outlook adds the original message below the answer and keeps a copy in the sent folder.
+    """
+    # The comment is placed in the HTML body of the answer, so the text is escaped.
+    comment = html.escape(body).replace("\n", "<br>")
+    _call(
+        "POST",
+        f"{MESSAGES_URL}/{quote(message_id, safe='')}/{'replyAll' if reply_all else 'reply'}",
+        access_token,
+        json={"comment": comment},
+    )

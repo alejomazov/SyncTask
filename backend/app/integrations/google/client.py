@@ -3,9 +3,12 @@
 import base64
 import binascii
 import logging
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
+from email.message import EmailMessage
+from email.utils import getaddresses
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -26,12 +29,14 @@ MESSAGES_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages"
 CALENDAR_READONLY_SCOPE = "https://www.googleapis.com/auth/calendar.readonly"
 CALENDAR_EVENTS_SCOPE = "https://www.googleapis.com/auth/calendar.events"
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+GMAIL_SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 SCOPES = [
     "openid",
     "email",
     CALENDAR_READONLY_SCOPE,
     CALENDAR_EVENTS_SCOPE,
     GMAIL_READONLY_SCOPE,
+    GMAIL_SEND_SCOPE,
 ]
 
 _TIMEOUT_SECONDS = 10
@@ -232,10 +237,13 @@ def get_event(access_token: str, event_id: str) -> dict:
     return _authorized_get(_event_url(event_id), access_token)
 
 
-def patch_event(access_token: str, event_id: str, changes: dict[str, Any]) -> dict:
+def patch_event(
+    access_token: str, event_id: str, changes: dict[str, Any], *, notify: bool = False
+) -> dict:
     """Change the given fields of an event and return it as Google stored it.
 
-    Google is asked not to notify anyone, so the change never reaches other people by email.
+    With `notify`, Google emails the change to the guests (or the answer to the organizer);
+    otherwise nobody is told.
     """
     with _client() as client:
         return _call(
@@ -243,7 +251,7 @@ def patch_event(access_token: str, event_id: str, changes: dict[str, Any]) -> di
             "PATCH",
             _event_url(event_id),
             access_token,
-            params={"sendUpdates": "none"},
+            params={"sendUpdates": "all" if notify else "none"},
             json=changes,
         )
 
@@ -264,6 +272,16 @@ class GmailMessage:
     # Plain text of the message; only filled when the full message is requested.
     body: str | None = None
     body_truncated: bool = False
+    # Headers needed to answer; only filled when the full message is requested.
+    to_addresses: tuple[str, ...] = ()
+    cc_addresses: tuple[str, ...] = ()
+    reply_to: str = ""
+    rfc_message_id: str = ""
+    references: str = ""
+
+
+def _addresses(value: str) -> tuple[str, ...]:
+    return tuple(address for _, address in getaddresses([value]) if address)
 
 
 class _TextExtractor(HTMLParser):
@@ -338,6 +356,7 @@ def _to_message(raw: dict, *, with_body: bool) -> GmailMessage:
         full = _body_text(payload)
         truncated = len(full) > _MAX_BODY_CHARS
         body = full[:_MAX_BODY_CHARS]
+    reply_to = _addresses(headers.get("reply-to", ""))
     return GmailMessage(
         id=raw["id"],
         thread_id=raw.get("threadId", raw["id"]),
@@ -349,6 +368,11 @@ def _to_message(raw: dict, *, with_body: bool) -> GmailMessage:
         unread="UNREAD" in raw.get("labelIds", []),
         body=body,
         body_truncated=truncated,
+        to_addresses=_addresses(headers.get("to", "")),
+        cc_addresses=_addresses(headers.get("cc", "")),
+        reply_to=reply_to[0] if reply_to else "",
+        rfc_message_id=headers.get("message-id", ""),
+        references=headers.get("references", ""),
     )
 
 
@@ -402,3 +426,40 @@ def get_message(access_token: str, message_id: str) -> GmailMessage:
     """Return one message with its text. Attachments are not downloaded."""
     raw = _authorized_get(f"{MESSAGES_URL}/{message_id}", access_token, {"format": "full"})
     return _to_message(raw, with_body=True)
+
+
+def send_message(
+    access_token: str,
+    *,
+    sender: str,
+    to: Sequence[str],
+    cc: Sequence[str],
+    subject: str,
+    body: str,
+    thread_id: str | None = None,
+    in_reply_to: str | None = None,
+    references: str | None = None,
+) -> dict:
+    """Send a plain-text message from the account; with `thread_id`, as an answer in that thread.
+
+    Gmail keeps a copy in the sent folder. Returns the id and thread of the sent message.
+    """
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = ", ".join(to)
+    if cc:
+        message["Cc"] = ", ".join(cc)
+    message["Subject"] = subject
+    if in_reply_to:
+        # Mail clients group the answer with the original through these headers.
+        message["In-Reply-To"] = in_reply_to
+        message["References"] = f"{references} {in_reply_to}".strip()
+    message.set_content(body)
+
+    payload: dict[str, Any] = {
+        "raw": base64.urlsafe_b64encode(message.as_bytes()).decode("ascii"),
+    }
+    if thread_id:
+        payload["threadId"] = thread_id
+    with _client() as client:
+        return _call(client, "POST", f"{MESSAGES_URL}/send", access_token, json=payload)

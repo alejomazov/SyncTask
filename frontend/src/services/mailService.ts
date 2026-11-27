@@ -1,4 +1,11 @@
-import type { MailMessageDetail, MailMessagesResponse, MailUnreadSummary } from '../types/mail'
+import type {
+  MailMessage,
+  MailMessageDetail,
+  MailMessagesResponse,
+  MailSendInput,
+  MailSent,
+  MailUnreadSummary,
+} from '../types/mail'
 import { apiFetch } from './apiClient'
 
 export const mailService = {
@@ -7,4 +14,11 @@ export const mailService = {
   unreadSummary: (limit: number) => apiFetch<MailUnreadSummary>(`/mail/unread?limit=${limit}`),
   getMessage: (accountId: string, messageId: string) =>
     apiFetch<MailMessageDetail>(`/mail/messages/${accountId}/${encodeURIComponent(messageId)}`),
+  sendMessage: (input: MailSendInput) =>
+    apiFetch<MailSent>('/mail/messages', { method: 'POST', body: JSON.stringify(input) }),
+  reply: (message: MailMessage, body: string, replyAll: boolean) =>
+    apiFetch<MailSent>(
+      `/mail/messages/${message.account_id}/${encodeURIComponent(message.id)}/reply`,
+      { method: 'POST', body: JSON.stringify({ body, reply_all: replyAll }) },
+    ),
 }

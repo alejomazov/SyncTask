@@ -11,8 +11,10 @@ from app.modules.audit import service as audit
 from app.modules.audit.actions import AuditAction
 from app.modules.auth.dependencies import CurrentUser
 from app.schemas.calendar import (
+    EVENT_ID_PATTERN,
     CalendarEventCreate,
     CalendarEventRead,
+    CalendarEventResponse,
     CalendarEventsResponse,
     CalendarEventUpdate,
 )
@@ -23,8 +25,8 @@ router = APIRouter(prefix="/calendar", tags=["calendar"])
 
 DbSession = Annotated[Session, Depends(get_db)]
 
-# Google event ids, including the "<id>_<date>" ids of the occurrences of a recurring event.
-EventId = Annotated[str, Path(pattern=r"^[A-Za-z0-9_-]{1,1024}$")]
+# Outlook ids may contain "/", so the routes take the id as the rest of the path.
+EventId = Annotated[str, Path(pattern=EVENT_ID_PATTERN)]
 
 DEFAULT_RANGE = timedelta(days=7)
 MAX_RANGE = timedelta(days=62)
@@ -90,7 +92,7 @@ def create_event(
     return event
 
 
-@router.patch("/events/{account_id}/{event_id}", response_model=CalendarEventRead)
+@router.patch("/events/{account_id}/{event_id:path}", response_model=CalendarEventRead)
 def update_event(
     account_id: uuid.UUID,
     event_id: EventId,
@@ -133,6 +135,53 @@ def update_event(
         target_type="connected_account",
         target_id=account.id,
         detail={"title": event.title, "account": account.account_email, "event_id": event_id},
+        ip_address=request.client.host if request.client else None,
+    )
+    return event
+
+
+@router.post("/events/{account_id}/{event_id:path}/response", response_model=CalendarEventRead)
+def respond_to_event(
+    account_id: uuid.UUID,
+    event_id: EventId,
+    payload: CalendarEventResponse,
+    request: Request,
+    db: DbSession,
+    user: CurrentUser,
+) -> calendar.CalendarEvent:
+    """Accept, decline or tentatively accept an invitation; the organizer is told."""
+    try:
+        account = calendar.resolve_write_account(db, user_id=user.id, account_id=account_id)
+    except calendar.CalendarAccountNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Account not found") from exc
+    except calendar.CalendarPermissionMissingError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "missing_permission") from exc
+
+    try:
+        event = calendar.respond_to_event(
+            db, account, event_id, response=payload.response, comment=payload.comment
+        )
+    except calendar.CalendarEventNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "event_not_found") from exc
+    except calendar.CalendarNotInvitedError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "not_invited") from exc
+    except ReauthorizationRequiredError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, "needs_reauth") from exc
+    except ProviderAPIError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "provider_unavailable") from exc
+
+    audit.record(
+        db,
+        AuditAction.CALENDAR_INVITATION_RESPONDED,
+        actor_id=user.id,
+        target_type="connected_account",
+        target_id=account.id,
+        detail={
+            "title": event.title,
+            "account": account.account_email,
+            "event_id": event_id,
+            "response": payload.response,
+        },
         ip_address=request.client.host if request.client else None,
     )
     return event

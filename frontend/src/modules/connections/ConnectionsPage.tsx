@@ -32,6 +32,7 @@ function resultMessage(provider: Provider, result: string): { text: string; ok: 
 function missingPermissions(account: ConnectedAccount): string[] {
   const missing = []
   if (!account.mail_enabled) missing.push('de correo')
+  if (!account.mail_send_enabled) missing.push('para enviar correo')
   if (!account.calendar_write_enabled) missing.push('para crear eventos')
   return missing
 }
@@ -109,7 +110,8 @@ export default function ConnectionsPage() {
       <p className="muted">
         Conecta tus cuentas de Google (Google Calendar y Gmail) y de Microsoft (Outlook) para ver tu
         agenda y tus correos en el panel. SyncTask solicita permiso para leer tu calendario y tu
-        correo y para crear y editar eventos en tu calendario, y nunca conoce tu contraseña.
+        correo, crear y editar eventos, responder invitaciones y enviar correos; nunca envía nada
+        sin que lo pidas y nunca conoce tu contraseña.
       </p>
 
       <div className="toolbar">

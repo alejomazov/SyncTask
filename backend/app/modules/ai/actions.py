@@ -1,7 +1,7 @@
 """Validation and execution of the actions proposed by the assistant."""
 
 import uuid
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -28,6 +28,11 @@ _UNTRUSTED_NOTE = (
 
 # Errors about the choice of account; the assistant is told which accounts it can use.
 _ACCOUNT_ERRORS = frozenset({"account_not_found", "account_required", "missing_permission"})
+_RESPONSE_VERBS = {
+    "accepted": "Aceptar",
+    "declined": "Rechazar",
+    "tentative": "Responder «quizás» a",
+}
 
 
 class ActionRejectedError(Exception):
@@ -64,7 +69,9 @@ def validate(db: Session, user_id: uuid.UUID, tool: str, raw_input: Any) -> tool
 def event_account(
     db: Session,
     user_id: uuid.UUID,
-    parsed: tools.CreateCalendarEventInput | tools.UpdateCalendarEventInput,
+    parsed: tools.CreateCalendarEventInput
+    | tools.UpdateCalendarEventInput
+    | tools.RespondToInvitationInput,
 ) -> ConnectedAccount:
     """Find the account a proposed event goes to, or the one the edited event belongs to.
 
@@ -89,46 +96,122 @@ def event_account(
         raise ActionRejectedError("missing_permission") from exc
 
 
-def edited_event(
-    db: Session, user_id: uuid.UUID, parsed: tools.UpdateCalendarEventInput
+def _read_event(
+    db: Session,
+    user_id: uuid.UUID,
+    parsed: tools.UpdateCalendarEventInput | tools.RespondToInvitationInput,
 ) -> calendar.CalendarEvent:
-    """Read the event a proposed edit refers to, and check that it can be changed."""
     account = event_account(db, user_id, parsed)
     try:
-        event = calendar.get_event(db, account, parsed.event_id)
+        return calendar.get_event(db, account, parsed.event_id)
     except calendar.CalendarEventNotFoundError as exc:
         raise ActionRejectedError("event_not_found") from exc
     except connections.ReauthorizationRequiredError as exc:
         raise ActionRejectedError("needs_reauth") from exc
     except ProviderAPIError as exc:
         raise ActionRejectedError("provider_unavailable") from exc
+
+
+def edited_event(
+    db: Session, user_id: uuid.UUID, parsed: tools.UpdateCalendarEventInput
+) -> calendar.CalendarEvent:
+    """Read the event a proposed edit refers to, and check that it can be changed."""
+    event = _read_event(db, user_id, parsed)
     if not event.editable:
         raise ActionRejectedError("event_not_editable")
     return event
 
 
+def invited_event(
+    db: Session, user_id: uuid.UUID, parsed: tools.RespondToInvitationInput
+) -> calendar.CalendarEvent:
+    """Read the event an answer refers to, and check that the user was invited to it."""
+    event = _read_event(db, user_id, parsed)
+    if event.is_organizer or event.my_response is None:
+        raise ActionRejectedError("not_invited")
+    return event
+
+
+def send_account(db: Session, user_id: uuid.UUID, parsed: tools.SendEmailInput) -> ConnectedAccount:
+    """Find the account a proposed email goes out from."""
+    account_id: uuid.UUID | None = None
+    if parsed.account is not None:
+        wanted = parsed.account.lower()
+        for account in connections.list_user_accounts(db, user_id):
+            if account.account_email == wanted:
+                account_id = account.id
+                break
+        else:
+            raise ActionRejectedError("account_not_found")
+    try:
+        return mail.resolve_send_account(db, user_id=user_id, account_id=account_id)
+    except mail.MailAccountNotFoundError as exc:
+        raise ActionRejectedError("account_not_found") from exc
+    except mail.MailAccountRequiredError as exc:
+        raise ActionRejectedError("account_required") from exc
+    except mail.MailSendPermissionMissingError as exc:
+        raise ActionRejectedError("missing_permission") from exc
+
+
+def answered_email(
+    db: Session, user_id: uuid.UUID, parsed: tools.ReplyToEmailInput
+) -> tuple[ConnectedAccount, mail.MailMessage]:
+    """Read the email a proposed answer refers to, from an account that can send mail."""
+    try:
+        account = mail.resolve_send_account(db, user_id=user_id, account_id=parsed.account_id)
+        message = mail.get_message(
+            db, user_id=user_id, account_id=parsed.account_id, message_id=parsed.message_id
+        )
+    except mail.MailAccountNotFoundError as exc:
+        raise ActionRejectedError("account_not_found") from exc
+    except (mail.MailSendPermissionMissingError, mail.MailPermissionMissingError) as exc:
+        raise ActionRejectedError("missing_permission") from exc
+    except mail.MailMessageNotFoundError as exc:
+        raise ActionRejectedError("message_not_found") from exc
+    except connections.ReauthorizationRequiredError as exc:
+        raise ActionRejectedError("needs_reauth") from exc
+    except ProviderAPIError as exc:
+        raise ActionRejectedError("provider_unavailable") from exc
+    return account, message
+
+
+def _account_options(db: Session, user_id: uuid.UUID) -> list[dict[str, Any]]:
+    return [
+        {
+            "account": account.account_email,
+            "account_id": str(account.id),
+            "can_create_events": account.calendar_write_enabled,
+            "can_send_email": account.mail_send_enabled,
+        }
+        for account in connections.list_user_accounts(db, user_id)
+    ]
+
+
 def unavailable(db: Session, user_id: uuid.UUID, parsed: tools._ToolInput) -> dict[str, Any] | None:
     """Explain why a well-formed action cannot be carried out, before it is shown to the user."""
-    if not isinstance(parsed, tools.CreateCalendarEventInput | tools.UpdateCalendarEventInput):
-        return None
     try:
         if isinstance(parsed, tools.UpdateCalendarEventInput):
             edited_event(db, user_id, parsed)
-        else:
+        elif isinstance(parsed, tools.RespondToInvitationInput):
+            invited_event(db, user_id, parsed)
+        elif isinstance(parsed, tools.CreateCalendarEventInput):
             event_account(db, user_id, parsed)
+        elif isinstance(parsed, tools.SendEmailInput):
+            send_account(db, user_id, parsed)
+        elif isinstance(parsed, tools.ReplyToEmailInput):
+            account, message = answered_email(db, user_id, parsed)
+            to, _ = mail.reply_recipients(message, account.account_email, reply_all=False)
+            if not to:
+                raise ActionRejectedError("no_recipients")
+        else:
+            return None
     except ActionRejectedError as exc:
         if exc.reason not in _ACCOUNT_ERRORS:
             return {"error": exc.reason}
-        return {
-            "error": exc.reason,
-            "accounts": [
-                {
-                    "account": account.account_email,
-                    "can_create_events": account.calendar_write_enabled,
-                }
-                for account in connections.list_user_accounts(db, user_id)
-            ],
-        }
+        return {"error": exc.reason, "accounts": _account_options(db, user_id)}
+    if isinstance(parsed, tools.SendEmailInput | tools.ReplyToEmailInput):
+        if mail.sent_last_hour(db, user_id) >= mail.MAX_SENT_PER_HOUR:
+            return {"error": "send_limit_reached"}
     return None
 
 
@@ -137,7 +220,25 @@ def pinned(db: Session, user_id: uuid.UUID, parsed: tools._ToolInput) -> tools._
     if isinstance(parsed, tools.CreateCalendarEventInput) and parsed.account is None:
         account = event_account(db, user_id, parsed)
         return parsed.model_copy(update={"account": account.account_email})
+    if isinstance(parsed, tools.SendEmailInput) and parsed.account is None:
+        return parsed.model_copy(
+            update={"account": send_account(db, user_id, parsed).account_email}
+        )
     return parsed
+
+
+def requires_confirmation(
+    db: Session, user_id: uuid.UUID, tool: str, parsed: tools._ToolInput
+) -> bool:
+    """Whether the action waits for the user even in automatic mode.
+
+    Besides the irreversible ones, an edit of an event with guests does: they are notified.
+    """
+    if tool in tools.ALWAYS_CONFIRM_TOOLS:
+        return True
+    if isinstance(parsed, tools.UpdateCalendarEventInput):
+        return edited_event(db, user_id, parsed).guest_count > 0
+    return False
 
 
 def _format_datetime(value: datetime, timezone: ZoneInfo) -> str:
@@ -160,10 +261,45 @@ def _event_period(period: tuple[datetime, datetime] | tuple[date, date], timezon
     return f"del {_format_date(first)} al {_format_date(last)}, todo el día"
 
 
+def _event_when(event: calendar.CalendarEvent, timezone: ZoneInfo) -> str:
+    if event.all_day:
+        # The end of an all-day event is the day after the last one.
+        last = date.fromisoformat(event.end) - timedelta(days=1)
+        return _event_period((date.fromisoformat(event.start), last), timezone)
+    return _event_period(
+        (datetime.fromisoformat(event.start), datetime.fromisoformat(event.end)), timezone
+    )
+
+
+def _guests_note(count: int) -> str:
+    if count == 0:
+        return ""
+    return f"; se notificará a {count} invitado{'s' if count != 1 else ''}"
+
+
+def _unknown_recipients(addresses: list[str], known_text: str) -> list[str]:
+    """Addresses the user never wrote: they may come from an email trying to steer the assistant."""
+    known = known_text.lower()
+    return [address for address in addresses if address.lower() not in known]
+
+
+def _mail_text(subject: str, body: str) -> str:
+    return f"Asunto: «{subject}»\n\n{body}"
+
+
 def summarize(
-    db: Session, user_id: uuid.UUID, tool: str, parsed: tools._ToolInput, timezone: ZoneInfo
+    db: Session,
+    user_id: uuid.UUID,
+    tool: str,
+    parsed: tools._ToolInput,
+    timezone: ZoneInfo,
+    known_text: str = "",
 ) -> str:
-    """Describe a validated action in the words shown to the user before confirming it."""
+    """Describe a validated action in the words shown to the user before confirming it.
+
+    `known_text` holds what the user wrote in the conversation: recipients of a new email that
+    do not appear in it are pointed out.
+    """
     task: Task | None = None
     task_id = getattr(parsed, "task_id", None)
     if task_id is not None:
@@ -191,7 +327,41 @@ def summarize(
             changes.append("nueva descripción" if parsed.description else "sin descripción")
         return (
             f"Editar el evento «{current.title}» ({', '.join(changes)}) "
+            f"(calendario de {account.account_email}{_guests_note(current.guest_count)})"
+        )
+    if isinstance(parsed, tools.RespondToInvitationInput):
+        account = event_account(db, user_id, parsed)
+        event = invited_event(db, user_id, parsed)
+        note = f", con el comentario «{parsed.comment}»" if parsed.comment else ""
+        return (
+            f"{_RESPONSE_VERBS[parsed.response]} la invitación a «{event.title}» "
+            f"{_event_when(event, timezone)}, de {event.organizer_email}{note} "
             f"(calendario de {account.account_email})"
+        )
+    if isinstance(parsed, tools.SendEmailInput):
+        account = send_account(db, user_id, parsed)
+        to = [str(a) for a in parsed.to]
+        cc = [str(a) for a in parsed.cc]
+        copy = f" (cc: {', '.join(cc)})" if cc else ""
+        unknown = _unknown_recipients(to + cc, known_text)
+        warning = (
+            f"\n\n⚠️ Revisa los destinatarios: {', '.join(unknown)} no aparece en lo que escribiste."
+            if unknown
+            else ""
+        )
+        return (
+            f"Enviar un correo desde {account.account_email} a {', '.join(to)}{copy}"
+            f"{warning}\n\n{_mail_text(parsed.subject, parsed.body)}"
+        )
+    if isinstance(parsed, tools.ReplyToEmailInput):
+        account, message = answered_email(db, user_id, parsed)
+        to, cc = mail.reply_recipients(message, account.account_email, reply_all=parsed.reply_all)
+        copy = f" (cc: {', '.join(cc)})" if cc else ""
+        verb = "Responder a todos en" if parsed.reply_all else "Responder"
+        return (
+            f"{verb} el correo «{message.subject}» de {message.sender_email}, desde "
+            f"{account.account_email} a {', '.join(to)}{copy}\n\n"
+            f"{_mail_text(mail.reply_subject(message.subject), parsed.body)}"
         )
     if isinstance(parsed, tools.CreateTaskInput):
         due = (
@@ -284,6 +454,9 @@ def execute(
                     "location": event.location,
                     "account": event.account_email,
                     "editable": event.editable,
+                    "organizer": event.organizer_email,
+                    "guest_count": event.guest_count,
+                    "my_response": event.my_response,
                 }
                 for event in result.events
             ],
@@ -312,7 +485,12 @@ def execute(
             else "The user has no connected accounts.",
             "emails": [_email_payload(message) for message in found_mail.messages],
             "accounts": [
-                {"account": account.account_email, "error": account.error}
+                {
+                    "account": account.account_email,
+                    "account_id": str(account.account_id),
+                    "can_send_email": account.send_enabled,
+                    "error": account.error,
+                }
                 for account in found_mail.accounts
             ],
         }
@@ -427,6 +605,40 @@ def execute(
             }
         }
 
+    if isinstance(parsed, tools.RespondToInvitationInput):
+        account = event_account(db, user_id, parsed)
+        try:
+            event = calendar.respond_to_event(
+                db, account, parsed.event_id, response=parsed.response, comment=parsed.comment
+            )
+        except calendar.CalendarEventNotFoundError as exc:
+            raise ActionRejectedError("event_not_found") from exc
+        except calendar.CalendarNotInvitedError as exc:
+            raise ActionRejectedError("not_invited") from exc
+        except connections.ReauthorizationRequiredError as exc:
+            raise ActionRejectedError("needs_reauth") from exc
+        except ProviderAPIError as exc:
+            raise ActionRejectedError("provider_unavailable") from exc
+        audit.record(
+            db,
+            AuditAction.CALENDAR_INVITATION_RESPONDED,
+            actor_id=user_id,
+            target_type="connected_account",
+            target_id=account.id,
+            detail={
+                "title": event.title,
+                "account": account.account_email,
+                "event_id": event.id,
+                "response": parsed.response,
+                "via": _VIA,
+            },
+            ip_address=ip_address,
+        )
+        return {"event": {"id": event.id, "title": event.title, "my_response": event.my_response}}
+
+    if isinstance(parsed, tools.SendEmailInput | tools.ReplyToEmailInput):
+        return _send_email(db, user_id, parsed, ip_address)
+
     if isinstance(parsed, tools.CreateTaskInput):
         task = tasks.create_task(
             db,
@@ -472,6 +684,61 @@ def execute(
         return {"deleted_task": payload}
 
     raise ActionRejectedError("unsupported action")
+
+
+def _send_email(
+    db: Session,
+    user_id: uuid.UUID,
+    parsed: tools.SendEmailInput | tools.ReplyToEmailInput,
+    ip_address: str | None,
+) -> dict[str, Any]:
+    try:
+        if isinstance(parsed, tools.SendEmailInput):
+            action = AuditAction.MAIL_SENT
+            sent = mail.send_message(
+                db,
+                send_account(db, user_id, parsed),
+                to=[str(a) for a in parsed.to],
+                cc=[str(a) for a in parsed.cc],
+                subject=parsed.subject,
+                body=parsed.body,
+            )
+        else:
+            action = AuditAction.MAIL_REPLIED
+            account, _ = answered_email(db, user_id, parsed)
+            sent = mail.reply_to_message(
+                db, account, parsed.message_id, body=parsed.body, reply_all=parsed.reply_all
+            )
+    except mail.MailRateLimitedError as exc:
+        raise ActionRejectedError("send_limit_reached") from exc
+    except mail.MailMessageNotFoundError as exc:
+        raise ActionRejectedError("message_not_found") from exc
+    except mail.MailNoRecipientsError as exc:
+        raise ActionRejectedError("no_recipients") from exc
+    except (mail.MailSendPermissionMissingError, mail.MailPermissionMissingError) as exc:
+        raise ActionRejectedError("missing_permission") from exc
+    except connections.ReauthorizationRequiredError as exc:
+        raise ActionRejectedError("needs_reauth") from exc
+    except ProviderAPIError as exc:
+        raise ActionRejectedError("provider_unavailable") from exc
+    audit.record(
+        db,
+        action,
+        actor_id=user_id,
+        target_type="connected_account",
+        target_id=sent.account_id,
+        detail={
+            "account": sent.account_email,
+            "to": sent.to,
+            "cc": sent.cc,
+            "subject": sent.subject,
+            "via": _VIA,
+        },
+        ip_address=ip_address,
+    )
+    return {
+        "sent": {"from": sent.account_email, "to": sent.to, "cc": sent.cc, "subject": sent.subject}
+    }
 
 
 def new_action_record(

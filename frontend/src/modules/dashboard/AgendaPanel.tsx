@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 
+import { ApiError } from '../../services/apiClient'
 import { calendarService } from '../../services/calendarService'
 import { calendarAppLabel } from '../connections/labels'
 import type {
+  CalendarAccountResult,
   CalendarEvent,
   CalendarEventInput,
   CalendarEventsResponse,
+  InvitationResponse,
+  ResponseChoice,
 } from '../../types/calendar'
 import EventForm from './EventForm'
 
@@ -49,6 +53,40 @@ function timeRange(event: CalendarEvent): string {
   return `${timeFormat.format(new Date(event.start))} – ${timeFormat.format(new Date(event.end))}`
 }
 
+const RESPONSE_LABELS: Record<InvitationResponse, string> = {
+  needs_action: 'Invitación sin responder',
+  accepted: 'Aceptaste',
+  declined: 'Rechazaste',
+  tentative: 'Respondiste «quizás»',
+}
+
+const RESPONSE_DONE: Record<ResponseChoice, string> = {
+  accepted: 'Aceptaste',
+  declined: 'Rechazaste',
+  tentative: 'Respondiste «quizás» a',
+}
+
+const RESPONSE_BUTTONS: { response: ResponseChoice; label: string }[] = [
+  { response: 'accepted', label: 'Aceptar' },
+  { response: 'tentative', label: 'Quizás' },
+  { response: 'declined', label: 'Rechazar' },
+]
+
+const ACTION_ERRORS: Record<string, string> = {
+  missing_permission: 'La cuenta no tiene permiso para responder. Dalo en Conexiones.',
+  needs_reauth: 'La cuenta requiere reconexión. Reconéctala en Conexiones.',
+  not_invited: 'No estás invitado a este evento.',
+  event_not_found: 'El evento ya no existe en el calendario.',
+}
+
+function eventKey(event: CalendarEvent): string {
+  return `${event.account_id}-${event.id}`
+}
+
+function guestsLabel(count: number): string {
+  return count === 1 ? '1 invitado' : `${count} invitados`
+}
+
 /** Whether the event starts within the days listed in the panel. */
 function isWithinRange(event: CalendarEvent): boolean {
   const from = new Date()
@@ -64,6 +102,9 @@ export default function AgendaPanel() {
   const [failed, setFailed] = useState(false)
   const [creating, setCreating] = useState(false)
   const [created, setCreated] = useState<CalendarEvent | null>(null)
+  const [editing, setEditing] = useState<string | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [notice, setNotice] = useState<{ text: string; ok: boolean } | null>(null)
 
   const load = useCallback(async () => {
     const from = new Date()
@@ -89,8 +130,56 @@ export default function AgendaPanel() {
     await load()
   }
 
+  async function updateEvent(event: CalendarEvent, input: CalendarEventInput) {
+    const { title, location, all_day, start, end, start_date, end_date } = input
+    const updated = await calendarService.updateEvent(event, {
+      title,
+      // An empty place removes it.
+      location: location ?? '',
+      all_day,
+      ...(all_day ? { start_date, end_date } : { start, end }),
+    })
+    setEditing(null)
+    setNotice({
+      text:
+        event.guest_count > 0
+          ? `Se guardó «${updated.title}» y se avisó a ${guestsLabel(event.guest_count)}.`
+          : `Se guardó «${updated.title}».`,
+      ok: true,
+    })
+    await load()
+  }
+
+  async function respond(event: CalendarEvent, response: ResponseChoice) {
+    const key = eventKey(event)
+    setBusy(key)
+    setNotice(null)
+    try {
+      await calendarService.respond(event, response)
+      setNotice({
+        text: `${RESPONSE_DONE[response]} la invitación a «${event.title}»; ${
+          event.organizer_email ?? 'el organizador'
+        } recibirá tu respuesta.`,
+        ok: true,
+      })
+      await load()
+    } catch (err) {
+      setNotice({
+        text:
+          (err instanceof ApiError && ACTION_ERRORS[err.message]) ||
+          'No se pudo responder la invitación.',
+        ok: false,
+      })
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const activeAccounts = data?.accounts.filter((account) => account.status === 'active') ?? []
   const writableAccounts = activeAccounts.filter((account) => account.write_enabled)
+  const writable = new Map<string, CalendarAccountResult>(
+    writableAccounts.map((account) => [account.account_id, account]),
+  )
 
   return (
     <section className="panel">
@@ -141,6 +230,15 @@ export default function AgendaPanel() {
         </p>
       )}
 
+      {notice && (
+        <p
+          className={notice.ok ? 'form-success' : 'form-error'}
+          role={notice.ok ? 'status' : 'alert'}
+        >
+          {notice.text}
+        </p>
+      )}
+
       {failed && (
         <p className="form-error" role="alert">
           No se pudo cargar la agenda.
@@ -180,24 +278,85 @@ export default function AgendaPanel() {
           <div key={group.label} className="agenda-day">
             <h3>{group.label}</h3>
             <ul>
-              {group.events.map((event) => (
-                <li key={`${event.account_id}-${event.id}`}>
-                  <span className="agenda-time">{timeRange(event)}</span>
-                  <span className="agenda-info">
-                    {event.html_link ? (
-                      <a href={event.html_link} target="_blank" rel="noreferrer">
-                        {event.title}
-                      </a>
-                    ) : (
-                      event.title
-                    )}
-                    <span className="muted">
-                      {event.location ? `${event.location} · ` : ''}
-                      {event.account_email}
+              {group.events.map((event) => {
+                const key = eventKey(event)
+                const account = writable.get(event.account_id)
+                if (editing === key && account) {
+                  return (
+                    <li key={key} className="agenda-editing">
+                      <EventForm
+                        accounts={[account]}
+                        event={event}
+                        onSubmit={(input) => updateEvent(event, input)}
+                        onCancel={() => setEditing(null)}
+                      />
+                    </li>
+                  )
+                }
+                return (
+                  <li key={key}>
+                    <span className="agenda-time">{timeRange(event)}</span>
+                    <span className="agenda-info">
+                      {event.html_link ? (
+                        <a href={event.html_link} target="_blank" rel="noreferrer">
+                          {event.title}
+                        </a>
+                      ) : (
+                        event.title
+                      )}
+                      <span className="muted">
+                        {event.location ? `${event.location} · ` : ''}
+                        {event.account_email}
+                        {event.is_organizer && event.guest_count > 0
+                          ? ` · ${guestsLabel(event.guest_count)}`
+                          : ''}
+                        {!event.is_organizer && event.organizer_email
+                          ? ` · organiza ${event.organizer_email}`
+                          : ''}
+                      </span>
+                      {event.my_response !== null && (
+                        <span className="agenda-actions">
+                          <span
+                            className={
+                              event.my_response === 'needs_action' ? 'badge badge-warn' : 'badge'
+                            }
+                          >
+                            {RESPONSE_LABELS[event.my_response]}
+                          </span>
+                          {account &&
+                            RESPONSE_BUTTONS.filter((b) => b.response !== event.my_response).map(
+                              (button) => (
+                                <button
+                                  key={button.response}
+                                  type="button"
+                                  className="button-small button-secondary"
+                                  disabled={busy !== null}
+                                  onClick={() => void respond(event, button.response)}
+                                >
+                                  {button.label}
+                                </button>
+                              ),
+                            )}
+                        </span>
+                      )}
+                      {event.editable && account && (
+                        <span className="agenda-actions">
+                          <button
+                            type="button"
+                            className="button-small button-secondary"
+                            onClick={() => {
+                              setNotice(null)
+                              setEditing(key)
+                            }}
+                          >
+                            Editar
+                          </button>
+                        </span>
+                      )}
                     </span>
-                  </span>
-                </li>
-              ))}
+                  </li>
+                )
+              })}
             </ul>
           </div>
         ))}

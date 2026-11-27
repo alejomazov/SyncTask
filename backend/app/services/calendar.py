@@ -1,7 +1,7 @@
 """Calendars of the user's connected Google and Microsoft accounts (RF05 and RF11)."""
 
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
@@ -33,7 +33,11 @@ class CalendarEventNotFoundError(Exception):
 
 
 class CalendarEventNotEditableError(Exception):
-    """The event has other guests or another organizer, so SyncTask does not change it."""
+    """Another person organizes the event, so only they can change it."""
+
+
+class CalendarNotInvitedError(Exception):
+    """The user organizes the event, or is not among its guests, so there is nothing to answer."""
 
 
 @dataclass
@@ -48,7 +52,15 @@ class CalendarEvent:
     all_day: bool
     location: str | None
     html_link: str | None
+    # The user organizes it, so SyncTask may change it (and the guests are told).
     editable: bool = False
+    is_organizer: bool = True
+    organizer_email: str | None = None
+    # Other people invited.
+    guest_count: int = 0
+    # The user's answer to the invitation: needs_action, accepted, declined or tentative.
+    # None when the user organizes the event.
+    my_response: str | None = None
 
 
 @dataclass
@@ -74,14 +86,22 @@ def _is_microsoft(account: ConnectedAccount) -> bool:
 # --- Google ------------------------------------------------------------------------
 
 
-def _google_editable(raw: dict) -> bool:
-    """Only events the user organizes alone are changed: editing a shared meeting would
-    change it for the other guests too, without telling them."""
+_GOOGLE_RESPONSES = {
+    "needsAction": "needs_action",
+    "accepted": "accepted",
+    "declined": "declined",
+    "tentative": "tentative",
+}
+
+
+def _google_is_organizer(raw: dict) -> bool:
     # Google only sends "self" when it is true; an event without organizer is the user's own.
     organizer = raw.get("organizer")
-    if organizer is not None and not organizer.get("self"):
-        return False
-    return all(attendee.get("self") for attendee in raw.get("attendees", []))
+    return organizer is None or bool(organizer.get("self"))
+
+
+def _google_own_attendee(raw: dict) -> dict | None:
+    return next((a for a in raw.get("attendees", []) if a.get("self")), None)
 
 
 def _from_google(raw: dict, account: ConnectedAccount) -> CalendarEvent | None:
@@ -92,6 +112,11 @@ def _from_google(raw: dict, account: ConnectedAccount) -> CalendarEvent | None:
     if raw.get("status") == "cancelled" or not start_value or not end_value:
         return None
 
+    is_organizer = _google_is_organizer(raw)
+    own = _google_own_attendee(raw)
+    my_response = None
+    if not is_organizer and own is not None:
+        my_response = _GOOGLE_RESPONSES.get(own.get("responseStatus", ""), "needs_action")
     return CalendarEvent(
         id=raw["id"],
         account_id=account.id,
@@ -103,7 +128,11 @@ def _from_google(raw: dict, account: ConnectedAccount) -> CalendarEvent | None:
         all_day=all_day,
         location=raw.get("location"),
         html_link=raw.get("htmlLink"),
-        editable=_google_editable(raw),
+        editable=is_organizer,
+        is_organizer=is_organizer,
+        organizer_email=(raw.get("organizer") or {}).get("email") or account.account_email,
+        guest_count=sum(1 for a in raw.get("attendees", []) if not a.get("self")),
+        my_response=my_response,
     )
 
 
@@ -153,6 +182,15 @@ def _graph_instant(value: str) -> str:
     return datetime.fromisoformat(value[:19]).replace(tzinfo=UTC).isoformat()
 
 
+_MICROSOFT_RESPONSES = {
+    "none": "needs_action",
+    "notResponded": "needs_action",
+    "accepted": "accepted",
+    "declined": "declined",
+    "tentativelyAccepted": "tentative",
+}
+
+
 def _from_microsoft(raw: dict, account: ConnectedAccount) -> CalendarEvent | None:
     start = (raw.get("start") or {}).get("dateTime")
     end = (raw.get("end") or {}).get("dateTime")
@@ -160,6 +198,10 @@ def _from_microsoft(raw: dict, account: ConnectedAccount) -> CalendarEvent | Non
         return None
 
     all_day = bool(raw.get("isAllDay"))
+    is_organizer = bool(raw.get("isOrganizer", True))
+    organizer = ((raw.get("organizer") or {}).get("emailAddress") or {}).get("address")
+    own = account.account_email.lower()
+    response = (raw.get("responseStatus") or {}).get("response", "none")
     return CalendarEvent(
         id=raw["id"],
         account_id=account.id,
@@ -172,8 +214,16 @@ def _from_microsoft(raw: dict, account: ConnectedAccount) -> CalendarEvent | Non
         all_day=all_day,
         location=(raw.get("location") or {}).get("displayName") or None,
         html_link=raw.get("webLink"),
-        # Graph lists the guests apart from the organizer.
-        editable=bool(raw.get("isOrganizer", True)) and not raw.get("attendees"),
+        editable=is_organizer,
+        is_organizer=is_organizer,
+        organizer_email=(organizer or account.account_email).lower(),
+        # Graph lists the guests apart from the organizer; a guest's copy may include the user.
+        guest_count=sum(
+            1
+            for attendee in raw.get("attendees") or []
+            if ((attendee.get("emailAddress") or {}).get("address") or "").lower() != own
+        ),
+        my_response=None if is_organizer else _MICROSOFT_RESPONSES.get(response, "needs_action"),
     )
 
 
@@ -359,26 +409,79 @@ def update_event(
 ) -> CalendarEvent:
     """Change an event of the account's primary calendar (RF11).
 
-    Fields left as None keep their value. Only events the user organizes alone can be changed,
-    and no one is notified. Raises `CalendarEventNotFoundError`, `CalendarEventNotEditableError`,
-    `ReauthorizationRequiredError` or `ProviderAPIError`.
+    Fields left as None keep their value. Only events the user organizes can be changed; when
+    they have guests, the guests are told of the change. Raises `CalendarEventNotFoundError`,
+    `CalendarEventNotEditableError`, `ReauthorizationRequiredError` or `ProviderAPIError`.
     """
-    if not get_event(db, account, event_id).editable:
+    current = get_event(db, account, event_id)
+    if not current.editable:
         raise CalendarEventNotEditableError
 
-    if _is_microsoft(account):
-        changes = _microsoft_changes(title, description, location, period)
-        client: Any = microsoft
-    else:
+    def patch(token: str) -> dict:
+        if _is_microsoft(account):
+            changes = _microsoft_changes(title, description, location, period)
+            return microsoft.patch_event(token, event_id, changes)
         changes = _google_changes(title, description, location, period)
-        client = google
+        return google.patch_event(token, event_id, changes, notify=current.guest_count > 0)
+
     try:
-        raw = connections.call_provider(
-            db, account, lambda token: client.patch_event(token, event_id, changes)
-        )
+        raw = connections.call_provider(db, account, patch)
     except http.ProviderNotFoundError as exc:
         raise CalendarEventNotFoundError from exc
     event = _to_event(raw, account)
+    if event is None:
+        raise http.ProviderAPIError("The provider returned an unexpected event")
+    return event
+
+
+def respond_to_event(
+    db: Session,
+    account: ConnectedAccount,
+    event_id: str,
+    *,
+    response: str,
+    comment: str | None = None,
+) -> CalendarEvent:
+    """Accept, decline or tentatively accept an invitation; the organizer is told of the answer.
+
+    `response` is accepted, declined or tentative. Raises `CalendarEventNotFoundError`,
+    `CalendarNotInvitedError`, `ReauthorizationRequiredError` or `ProviderAPIError`.
+    """
+    current = get_event(db, account, event_id)
+    if current.is_organizer or current.my_response is None:
+        raise CalendarNotInvitedError
+
+    try:
+        if _is_microsoft(account):
+            connections.call_provider(
+                db,
+                account,
+                lambda token: microsoft.respond_to_event(token, event_id, response, comment),
+            )
+            # A declined Outlook event may leave the calendar, so it is not read again.
+            return replace(current, my_response=response)
+
+        raw = connections.call_provider(
+            db, account, lambda token: google.get_event(token, event_id)
+        )
+        attendees = []
+        for attendee in raw.get("attendees", []):
+            if attendee.get("self"):
+                attendee = {**attendee, "responseStatus": response}
+                if comment is not None:
+                    attendee["comment"] = comment
+            attendees.append(attendee)
+        updated = connections.call_provider(
+            db,
+            account,
+            # Google replaces the whole list of guests, so every one of them is sent back.
+            lambda token: google.patch_event(
+                token, event_id, {"attendees": attendees}, notify=True
+            ),
+        )
+    except http.ProviderNotFoundError as exc:
+        raise CalendarEventNotFoundError from exc
+    event = _to_event(updated, account)
     if event is None:
         raise http.ProviderAPIError("The provider returned an unexpected event")
     return event

@@ -20,7 +20,7 @@ export default function ActionCard({ action, enabled, onConfirm, onDiscard }: Ac
   return (
     <div className={`action-card action-${action.status}`}>
       <div>
-        <strong>{action.summary}</strong>
+        <strong className="action-summary">{action.summary}</strong>
         <span className="action-status">{ACTION_STATUS_LABELS[action.status]}</span>
       </div>
       {action.status === 'pending' && (

@@ -69,35 +69,65 @@ Users register and sign in with email and password (`/auth/register`, `/auth/log
 `/auth/logout`, `/auth/me`). The session is a JWT stored in an `httpOnly` cookie. Accounts have
 a role (`user` or `admin`) and can be disabled by setting `is_active` to false.
 
-## Google Calendar and Gmail
+## Calendars and mail (Google and Microsoft)
 
-Each user connects one or more Google accounts from the "Cuentas conectadas" page
-(OAuth 2.0 authorization code flow, with the `calendar.readonly`, `calendar.events` and
-`gmail.readonly` scopes). Tokens are stored encrypted with AES-256-GCM; events and emails are
-never stored and are read from Google on demand (`/calendar/events`, `/mail/messages`).
+Each user connects one or more Google accounts (Google Calendar and Gmail) and Microsoft
+accounts (Outlook) from the "Cuentas conectadas" page, through the OAuth 2.0 authorization code
+flow. Google is asked for `calendar.readonly`, `calendar.events`, `gmail.readonly` and
+`gmail.send`; Microsoft for `User.Read`, `Calendars.ReadWrite`, `Mail.Read`, `Mail.Send` and
+`offline_access`. Tokens are stored encrypted with AES-256-GCM; events and emails are never
+stored and are read from the provider on demand (`/calendar/events`, `/mail/messages`).
+Accounts connected before a permission existed keep working and show "Falta permiso …" until
+the user authorizes them again.
 
-Events can be created in the primary calendar of an account, from the "Nuevo evento" form of
-the "Agenda" page (`POST /calendar/events`) or by asking the assistant. They are timed or
-all-day and never carry guests, so nothing is sent to other people; existing events cannot be
-edited or deleted. Every created event is recorded in the audit log. Accounts connected before
-this permission existed keep working and show "Falta permiso para crear eventos" until the
-user authorizes them again.
+Calendar:
 
-The "Bandeja" page shows the latest inbox messages of every connected account, and the assistant can
-list and read them. Accounts connected before the mail permission existed keep their calendar
-and show "Falta permiso de correo" until the user connects them again. Email text is written
-by third parties, so the assistant treats it as data: after it reads mail, every action of that
-instruction waits for the user's confirmation, even in automatic mode.
+- Events are created in the primary calendar from the "Nuevo evento" form of the "Agenda"
+  page (`POST /calendar/events`) or by asking the assistant. They are timed or all-day and
+  carry no guests.
+- Events the user organizes can be edited (`PATCH /calendar/events/{account}/{event}`). When
+  they have guests, the guests are told of the change, and the assistant always asks for
+  confirmation first. Events organized by someone else cannot be edited.
+- Invitations from other people can be accepted, declined or tentatively accepted
+  (`POST /calendar/events/{account}/{event}/response`); the organizer receives the answer.
+- Events cannot be deleted, and guests cannot be added or removed.
+
+Mail:
+
+- The "Bandeja" page shows the latest inbox messages of every connected account, and the
+  assistant can list and read them.
+- New plain-text emails can be sent (`POST /mail/messages`) and emails can be answered to the
+  sender or to everyone, in the same conversation
+  (`POST /mail/messages/{account}/{message}/reply`). Attachments are not supported, an email
+  has at most 10 recipients, and a user can send at most 20 emails per hour.
+- The assistant always asks for confirmation before sending or answering, whatever the
+  execution mode, and points out recipients the user never wrote.
+- Email text is written by third parties, so the assistant treats it as data: after it reads
+  mail, every action of that instruction waits for the user's confirmation, even in automatic
+  mode.
+
+Every created or edited event, answered invitation and sent email is recorded in the audit log
+(recipients and subject, never the text of the email).
 
 Setup in Google Cloud Console:
 
 1. Create a project and enable the Google Calendar API and the Gmail API.
 2. Configure the OAuth consent screen (external, testing), add the `calendar.readonly`,
-   `calendar.events` and `gmail.readonly` scopes and add the test users.
+   `calendar.events`, `gmail.readonly` and `gmail.send` scopes and add the test users.
 3. Create an OAuth client of type "Web application" with the redirect URI
    `http://localhost:8000/integrations/google/callback`.
 4. Set `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `TOKEN_ENCRYPTION_KEY` in `.env`, then
    restart the backend.
+
+Setup in Microsoft Entra ID (Azure portal):
+
+1. Register an application for "Accounts in any organizational directory and personal
+   Microsoft accounts".
+2. Add the Web redirect URI `http://localhost:8000/integrations/microsoft/callback`.
+3. Under "API permissions", add the delegated Microsoft Graph permissions `User.Read`,
+   `Calendars.ReadWrite`, `Mail.Read`, `Mail.Send` and `offline_access`.
+4. Create a client secret and set `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET`,
+   `MICROSOFT_REDIRECT_URI` and `MICROSOFT_TENANT` in `.env`, then restart the backend.
 
 ## Tasks
 

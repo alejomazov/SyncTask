@@ -27,7 +27,25 @@ export interface MailAccountResult {
   account_email: string
   provider: string
   status: ConnectionStatus
+  /** Whether mail can be sent from this account. */
+  send_enabled: boolean
   error: 'missing_permission' | 'needs_reauth' | 'provider_unavailable' | null
+}
+
+export interface MailSendInput {
+  account_id: string
+  to: string[]
+  cc: string[]
+  subject: string
+  body: string
+}
+
+export interface MailSent {
+  account_id: string
+  account_email: string
+  to: string[]
+  cc: string[]
+  subject: string
 }
 
 export interface MailUnreadSummary {

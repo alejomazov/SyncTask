@@ -41,6 +41,8 @@ class FakeGoogle:
         self.patch_status = 200
         self.messages: list[dict] = []
         self.messages_status = 200
+        # Payloads sent to Gmail's send endpoint.
+        self.sent: list[dict] = []
         self.revoked: list[str] = []
         self.requests: list[httpx.Request] = []
         self._issued = 0
@@ -116,6 +118,12 @@ class FakeGoogle:
             ]
             return httpx.Response(
                 200, json={"messages": found[: int(request.url.params["maxResults"])]}
+            )
+        if url == f"{google.MESSAGES_URL}/send" and request.method == "POST":
+            payload = json.loads(request.content)
+            self.sent.append(payload)
+            return httpx.Response(
+                200, json={"id": f"sent-{len(self.sent)}", "threadId": payload.get("threadId")}
             )
         if url.startswith(f"{google.MESSAGES_URL}/"):
             message_id = url.rsplit("/", 1)[1]
@@ -217,6 +225,7 @@ def test_authorize_builds_the_consent_url(ana_client: TestClient) -> None:
         google.CALENDAR_READONLY_SCOPE,
         google.CALENDAR_EVENTS_SCOPE,
         google.GMAIL_READONLY_SCOPE,
+        google.GMAIL_SEND_SCOPE,
     }
     assert "client_secret" not in params
 

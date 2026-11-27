@@ -407,7 +407,9 @@ def test_assistant_is_told_when_the_permission_is_missing(
     assert of_type(events, "action") == []
     result = json.loads(tool_results(fake_claude.requests[1])[0]["content"])
     assert result["error"] == "missing_permission"
-    assert result["accounts"] == [{"account": "ana.personal@gmail.com", "can_create_events": False}]
+    [option] = result["accounts"]
+    assert option["account"] == "ana.personal@gmail.com"
+    assert option["can_create_events"] is False
 
 
 def test_assistant_must_choose_between_several_accounts(

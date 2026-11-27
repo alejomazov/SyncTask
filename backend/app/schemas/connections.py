@@ -17,6 +17,8 @@ class ConnectedAccountRead(BaseModel):
     status: str
     # False for accounts connected before the mail permission existed, or without granting it.
     mail_enabled: bool
+    # False for accounts connected before mail could be sent, or without granting it.
+    mail_send_enabled: bool
     # False for accounts connected before events could be created, or without granting it.
     calendar_write_enabled: bool
     created_at: datetime

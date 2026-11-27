@@ -12,7 +12,18 @@ export interface CalendarEvent {
   all_day: boolean
   location: string | null
   html_link: string | null
+  /** The user organizes it, so it can be edited; its guests are told of the changes. */
+  editable: boolean
+  is_organizer: boolean
+  organizer_email: string | null
+  /** Other people invited. */
+  guest_count: number
+  /** The user's answer to an invitation; null when the user organizes the event. */
+  my_response: InvitationResponse | null
 }
+
+export type InvitationResponse = 'needs_action' | 'accepted' | 'declined' | 'tentative'
+export type ResponseChoice = Exclude<InvitationResponse, 'needs_action'>
 
 export interface CalendarAccountResult {
   account_id: string
@@ -37,6 +48,9 @@ export interface CalendarEventInput {
   /** Last day, included; null for a single day. */
   end_date?: string | null
 }
+
+/** Changes to an event: the title, the place and the whole timing are sent again. */
+export type CalendarEventUpdate = Omit<CalendarEventInput, 'account_id' | 'description'>
 
 export interface CalendarEventsResponse {
   events: CalendarEvent[]

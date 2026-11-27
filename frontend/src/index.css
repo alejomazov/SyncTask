@@ -741,6 +741,21 @@ a:focus-visible {
   color: var(--color-error);
 }
 
+.badge-warn {
+  background: #fdf1dc;
+  color: #8a5a00;
+}
+
+.button-small {
+  padding: 0.25rem 0.7rem;
+  font-size: 0.85rem;
+}
+
+.form-warning {
+  font-size: 0.9rem;
+  color: #8a5a00;
+}
+
 .pagination {
   display: flex;
   align-items: center;
@@ -879,6 +894,18 @@ a:focus-visible {
 
 .agenda-info .muted {
   font-size: 0.85rem;
+}
+
+.agenda-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.2rem;
+}
+
+.agenda-day li.agenda-editing {
+  display: block;
 }
 
 /* Tasks */
@@ -1227,6 +1254,12 @@ a:focus-visible {
   gap: 0.2rem;
 }
 
+.action-summary {
+  /* Emails proposed by the assistant keep their paragraphs. */
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .action-status {
   font-size: 0.85rem;
   color: var(--color-muted);
@@ -1408,6 +1441,16 @@ a:focus-visible {
 .mail-body {
   padding-bottom: 0.8rem;
   font-size: 0.9rem;
+}
+
+.mail-actions {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.4rem 0 0.6rem;
+}
+
+.mail-reply {
+  margin: 0.4rem 0 0.6rem;
 }
 
 .mail-body pre {

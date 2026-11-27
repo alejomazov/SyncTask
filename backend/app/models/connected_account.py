@@ -61,6 +61,13 @@ class ConnectedAccount(Base):
         return google.GMAIL_READONLY_SCOPE in self.scopes.split()
 
     @property
+    def mail_send_enabled(self) -> bool:
+        """Whether the user granted the permission to send mail from this account."""
+        if self.provider == Provider.MICROSOFT.value:
+            return microsoft.MAIL_SEND_SCOPE in self.scopes.split()
+        return google.GMAIL_SEND_SCOPE in self.scopes.split()
+
+    @property
     def calendar_write_enabled(self) -> bool:
         """Whether the user granted the permission to create and edit events in this account."""
         if self.provider == Provider.MICROSOFT.value:

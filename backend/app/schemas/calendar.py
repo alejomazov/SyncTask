@@ -1,6 +1,6 @@
 import uuid
 from datetime import date, datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints, model_validator
 
@@ -9,6 +9,16 @@ EventLocation = Annotated[str, StringConstraints(strip_whitespace=True, max_leng
 EventDescription = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
 
 MAX_EVENT_DAYS = 31
+
+# Google event ids (including the "<id>_<date>" ids of the occurrences of a recurring event)
+# and Outlook ids, which are base64 and may contain "=", "+" and "/".
+EVENT_ID_PATTERN = r"^[A-Za-z0-9_=+/-]{1,1024}$"
+
+# How the user answered an invitation; None when the user organizes the event.
+InvitationResponse = Literal["needs_action", "accepted", "declined", "tentative"]
+# The answers the user can give.
+ResponseChoice = Literal["accepted", "declined", "tentative"]
+ResponseComment = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 
 
 class CalendarEventRead(BaseModel):
@@ -25,8 +35,13 @@ class CalendarEventRead(BaseModel):
     all_day: bool
     location: str | None
     html_link: str | None
-    # Whether SyncTask may edit it: the user organizes it and it has no other guests.
+    # Whether SyncTask may edit it: the user organizes it. Guests are told of the changes.
     editable: bool
+    is_organizer: bool
+    organizer_email: str | None
+    # Other people invited; they are notified when the event changes.
+    guest_count: int
+    my_response: InvitationResponse | None
 
 
 class CalendarAccountResult(BaseModel):
@@ -151,4 +166,15 @@ class CalendarEventCreate(EventFields):
 
 
 class CalendarEventUpdate(EventChanges):
+    model_config = ConfigDict(extra="forbid")
+
+
+class EventResponseFields(BaseModel):
+    """Answer to an invitation; the organizer is told of it."""
+
+    response: ResponseChoice
+    comment: ResponseComment | None = None
+
+
+class CalendarEventResponse(EventResponseFields):
     model_config = ConfigDict(extra="forbid")
