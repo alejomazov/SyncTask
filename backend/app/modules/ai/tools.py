@@ -13,6 +13,7 @@ from pydantic import (
 )
 
 from app.schemas.calendar import EventChanges, EventFields
+from app.schemas.mail import MESSAGE_ID_PATTERN
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -46,7 +47,7 @@ class ListEmailsInput(_ToolInput):
 
 class GetEmailInput(_ToolInput):
     account_id: uuid.UUID
-    message_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+    message_id: Annotated[str, StringConstraints(pattern=MESSAGE_ID_PATTERN)]
 
 
 class CreateCalendarEventInput(EventFields, _ToolInput):
@@ -154,7 +155,8 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "get_calendar_events",
-        "Read the events of the user's connected Google calendars between two instants "
+        "Read the events of the user's connected calendars (Google Calendar and Outlook) "
+        "between two instants "
         "(at most 62 days apart), with the id and account of each event and whether it can be "
         "edited. The result also lists the accounts and whether events can be created or "
         "edited in each one.",
@@ -165,14 +167,16 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "list_emails",
-        "List the most recent messages in the inbox of the user's connected Gmail accounts, "
+        "List the most recent messages in the inbox of the user's connected Gmail and "
+        "Outlook accounts, "
         "newest first: sender, subject, date, a short snippet and whether each is unread. "
         "Read-only: emails cannot be sent, answered, archived or marked as read.",
         {
             "query": {
                 **_NULLABLE_STRING,
-                "description": "Optional Gmail search, for example 'from:juan@example.com' or "
-                "'newer_than:2d factura'; null for the latest messages.",
+                "description": "Optional search, for example 'from:juan@example.com' or "
+                "'factura'; null for the latest messages. Gmail operators such as "
+                "'newer_than:2d' only work in Gmail accounts.",
             },
             "unread_only": {"type": "boolean", "description": "True to list only unread ones."},
         },
@@ -188,7 +192,8 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "create_calendar_event",
-        "Create an event in the primary Google calendar of one of the user's connected "
+        "Create an event in the primary calendar (Google or Outlook) of one of the user's "
+        "connected "
         "accounts. A timed event takes start and end; an all-day event takes start_date and "
         "end_date instead. Guests cannot be added. To change an existing event use "
         "update_calendar_event.",

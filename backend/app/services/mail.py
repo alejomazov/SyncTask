@@ -3,11 +3,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from email.utils import parseaddr
+from typing import Any
 from urllib.parse import quote
 
 from sqlalchemy.orm import Session
 
+from app.integrations import http
 from app.integrations.google import client as google
+from app.integrations.microsoft import client as microsoft
 from app.models.connected_account import ConnectedAccount, Provider
 from app.services import connections
 
@@ -64,7 +67,7 @@ class UnreadSummary:
     accounts: list[AccountResult] = field(default_factory=list)
 
 
-def _to_message(raw: google.GmailMessage, account: ConnectedAccount) -> MailMessage:
+def _from_gmail(raw: google.GmailMessage, account: ConnectedAccount) -> MailMessage:
     name, address = parseaddr(raw.sender)
     return MailMessage(
         id=raw.id,
@@ -87,27 +90,55 @@ def _to_message(raw: google.GmailMessage, account: ConnectedAccount) -> MailMess
     )
 
 
+def _from_outlook(raw: microsoft.OutlookMessage, account: ConnectedAccount) -> MailMessage:
+    return MailMessage(
+        id=raw.id,
+        account_id=account.id,
+        account_email=account.account_email,
+        provider=account.provider,
+        sender_name=raw.sender_name or raw.sender_email,
+        sender_email=raw.sender_email,
+        recipients=raw.recipients,
+        subject=raw.subject or "(Sin asunto)",
+        snippet=raw.snippet,
+        received_at=raw.received_at,
+        unread=raw.unread,
+        html_link=raw.web_link,
+        body=raw.body,
+        body_truncated=raw.body_truncated,
+    )
+
+
+def _to_message(
+    raw: google.GmailMessage | microsoft.OutlookMessage, account: ConnectedAccount
+) -> MailMessage:
+    if isinstance(raw, microsoft.OutlookMessage):
+        return _from_outlook(raw, account)
+    return _from_gmail(raw, account)
+
+
+def _client(account: ConnectedAccount) -> Any:
+    return microsoft if account.provider == Provider.MICROSOFT.value else google
+
+
 def _read_accounts(
     db: Session, user_id: uuid.UUID, read: Callable[[ConnectedAccount, str], None]
 ) -> list[AccountResult]:
-    """Run `read` on every Google account of the user that allows reading mail.
+    """Run `read` on every Google and Microsoft account of the user that allows reading mail.
 
     A failing account does not stop the others; its error is reported in the results.
     """
     results = []
     for account in connections.list_user_accounts(db, user_id):
-        if account.provider != Provider.GOOGLE.value:
-            continue
-
         error: str | None = None
         if not account.mail_enabled:
             error = "missing_permission"
         else:
             try:
-                connections.call_google(db, account, lambda token, a=account: read(a, token))
+                connections.call_provider(db, account, lambda token, a=account: read(a, token))
             except connections.ReauthorizationRequiredError:
                 error = "needs_reauth"
-            except google.GoogleError:
+            except http.ProviderAPIError:
                 error = "provider_unavailable"
 
         results.append(
@@ -130,7 +161,7 @@ def list_messages(
     unread_only: bool = False,
     query: str | None = None,
 ) -> MailResult:
-    """Read the most recent inbox messages of every Google account the user has connected.
+    """Read the most recent inbox messages of every account the user has connected.
 
     Messages are read on demand and never stored. A failing account does not prevent the
     others from being returned; its error is reported in the per-account results.
@@ -138,7 +169,9 @@ def list_messages(
     result = MailResult()
 
     def read(account: ConnectedAccount, token: str) -> None:
-        found = google.list_messages(token, max_results=limit, unread_only=unread_only, query=query)
+        found = _client(account).list_messages(
+            token, max_results=limit, unread_only=unread_only, query=query
+        )
         result.messages.extend(_to_message(raw, account) for raw in found)
 
     result.accounts = _read_accounts(db, user_id, read)
@@ -156,7 +189,7 @@ def unread_summary(db: Session, *, user_id: uuid.UUID, limit: int) -> UnreadSumm
     summary = UnreadSummary()
 
     def read(account: ConnectedAccount, token: str) -> None:
-        count, raw = google.count_unread(token, max_results=limit)
+        count, raw = _client(account).count_unread(token, max_results=limit)
         summary.count += count
         if raw is None:
             return
@@ -174,17 +207,17 @@ def get_message(
 ) -> MailMessage:
     """Read one message with its text.
 
-    Raises `ReauthorizationRequiredError` or `GoogleError` when the account cannot be read.
+    Raises `ReauthorizationRequiredError` or `ProviderAPIError` when the account cannot be read.
     """
     account = connections.get_user_account(db, account_id=account_id, user_id=user_id)
-    if account is None or account.provider != Provider.GOOGLE.value:
+    if account is None:
         raise MailAccountNotFoundError
     if not account.mail_enabled:
         raise MailPermissionMissingError
     try:
-        raw = connections.call_google(
-            db, account, lambda token: google.get_message(token, message_id)
+        raw = connections.call_provider(
+            db, account, lambda token: _client(account).get_message(token, message_id)
         )
-    except google.GoogleNotFoundError as exc:
+    except http.ProviderNotFoundError as exc:
         raise MailMessageNotFoundError from exc
     return _to_message(raw, account)

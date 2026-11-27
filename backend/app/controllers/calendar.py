@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, sta
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.integrations.google.client import GoogleError
+from app.integrations.http import ProviderAPIError
 from app.modules.audit import service as audit
 from app.modules.audit.actions import AuditAction
 from app.modules.auth.dependencies import CurrentUser
@@ -75,7 +75,7 @@ def create_event(
         )
     except ReauthorizationRequiredError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, "needs_reauth") from exc
-    except GoogleError as exc:
+    except ProviderAPIError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "provider_unavailable") from exc
 
     audit.record(
@@ -123,7 +123,7 @@ def update_event(
         raise HTTPException(status.HTTP_409_CONFLICT, "event_not_editable") from exc
     except ReauthorizationRequiredError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, "needs_reauth") from exc
-    except GoogleError as exc:
+    except ProviderAPIError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "provider_unavailable") from exc
 
     audit.record(

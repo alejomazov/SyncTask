@@ -4,6 +4,8 @@ os.environ.setdefault("JWT_SECRET_KEY", "test-secret-key-with-at-least-32-bytes!
 os.environ["TOKEN_ENCRYPTION_KEY"] = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
 os.environ["GOOGLE_CLIENT_ID"] = "test-client-id"
 os.environ["GOOGLE_CLIENT_SECRET"] = "test-client-secret"
+os.environ["MICROSOFT_CLIENT_ID"] = "test-ms-client-id"
+os.environ["MICROSOFT_CLIENT_SECRET"] = "test-ms-client-secret"
 
 from collections.abc import Generator
 
@@ -39,9 +41,9 @@ def client(db: Session) -> Generator[TestClient, None, None]:
 
 @pytest.fixture(autouse=True)
 def no_retry_waits(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Google calls are retried with a growing wait; tests record the waits instead."""
-    from app.integrations.google import client as google
+    """Provider calls are retried with a growing wait; tests record the waits instead."""
+    from app.integrations import http
 
     waits: list[float] = []
-    monkeypatch.setattr(google, "_sleep", waits.append)
+    monkeypatch.setattr(http, "_sleep", waits.append)
     return waits

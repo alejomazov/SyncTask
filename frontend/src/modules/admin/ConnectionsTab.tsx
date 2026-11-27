@@ -44,10 +44,7 @@ export default function ConnectionsTab() {
 
   return (
     <section>
-      <p className="muted">
-        Estado de las conexiones de los usuarios con Google. Las conexiones con Microsoft se
-        mostrarán aquí cuando se implementen.
-      </p>
+      <p className="muted">Estado de las conexiones de los usuarios con Google y Microsoft.</p>
       <table className="data-table">
         <thead>
           <tr>

@@ -3,9 +3,6 @@
 import base64
 import binascii
 import logging
-import random
-import time
-from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +13,8 @@ from urllib.parse import quote, urlencode
 import httpx
 
 from app.core.config import get_settings
+from app.integrations import http
+from app.integrations.http import TokenResponse
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
@@ -42,41 +41,25 @@ _MAX_BODY_CHARS = 15_000
 _MESSAGE_WORKERS = 8
 _SUMMARY_HEADERS = ["From", "To", "Subject"]
 
-# Quota limits and transient failures are retried with a growing wait (RNF10).
-_MAX_ATTEMPTS = 3
-_BASE_DELAY_SECONDS = 0.5
-_MAX_DELAY_SECONDS = 8.0
-_TRANSIENT_STATUSES = frozenset({500, 502, 503, 504})
+# Google also reports quota limits as a 403 with one of these reasons.
 _RATE_LIMIT_REASONS = frozenset({"rateLimitExceeded", "userRateLimitExceeded"})
-# Requests that can be repeated without doing the work twice. A POST that failed with a server
-# error may still have been applied, so it is retried only when Google refused it for quota.
-_IDEMPOTENT_METHODS = frozenset({"GET", "PATCH", "PUT", "DELETE"})
 
 logger = logging.getLogger(__name__)
 
-# Replaced in tests to avoid real network calls and waits.
+# Replaced in tests to avoid real network calls.
 _transport: httpx.BaseTransport | None = None
-_sleep: Callable[[float], None] = time.sleep
 
 
-class GoogleError(Exception):
+class GoogleError(http.ProviderAPIError):
     """Google could not be reached or returned an unexpected response."""
 
 
-class GoogleAuthError(GoogleError):
+class GoogleAuthError(GoogleError, http.ProviderAuthError):
     """Google rejected the credentials; the user has to authorize again."""
 
 
-class GoogleNotFoundError(GoogleError):
+class GoogleNotFoundError(GoogleError, http.ProviderNotFoundError):
     """The requested resource does not exist in the account."""
-
-
-@dataclass(frozen=True)
-class TokenResponse:
-    access_token: str
-    expires_in: int
-    scope: str
-    refresh_token: str | None
 
 
 def _client() -> httpx.Client:
@@ -95,37 +78,10 @@ def _is_rate_limited(response: httpx.Response) -> bool:
     return any(isinstance(e, dict) and e.get("reason") in _RATE_LIMIT_REASONS for e in errors)
 
 
-def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
-    """Wait before the next attempt: what Google asks for, or an exponential backoff."""
-    retry_after = response.headers.get("Retry-After") if response is not None else None
-    if retry_after is not None and retry_after.isdigit():
-        return min(float(retry_after), _MAX_DELAY_SECONDS)
-    backoff = _BASE_DELAY_SECONDS * 2**attempt
-    return min(backoff + random.uniform(0, backoff / 2), _MAX_DELAY_SECONDS)
-
-
 def _send(client: httpx.Client, method: str, url: str, **kwargs: Any) -> httpx.Response:
-    """Send a request, retrying quota limits and transient failures with a growing wait."""
-    idempotent = method in _IDEMPOTENT_METHODS
-    for attempt in range(_MAX_ATTEMPTS):
-        last_attempt = attempt == _MAX_ATTEMPTS - 1
-        try:
-            response = client.request(method, url, **kwargs)
-        except httpx.HTTPError as exc:
-            if last_attempt or not idempotent or not isinstance(exc, httpx.TransportError):
-                raise GoogleError(f"Google request failed: {type(exc).__name__}") from exc
-            logger.warning("Google request to %s failed (%s); retrying", url, type(exc).__name__)
-            _sleep(_retry_delay(None, attempt))
-            continue
-
-        retryable = _is_rate_limited(response) or (
-            idempotent and response.status_code in _TRANSIENT_STATUSES
-        )
-        if not retryable or last_attempt:
-            return response
-        logger.warning("Google returned %s for %s; retrying", response.status_code, url)
-        _sleep(_retry_delay(response, attempt))
-    raise AssertionError("unreachable")
+    return http.send(
+        client, method, url, error=GoogleError, is_rate_limited=_is_rate_limited, **kwargs
+    )
 
 
 def _request(method: str, url: str, **kwargs: Any) -> httpx.Response:

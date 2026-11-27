@@ -3,6 +3,9 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
+# Gmail ids are short hexadecimal strings; Outlook ids are long and base64-like.
+MESSAGE_ID_PATTERN = r"^[A-Za-z0-9_=+/-]{1,512}$"
+
 
 class MailMessageRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)

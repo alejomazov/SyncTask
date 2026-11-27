@@ -3,6 +3,7 @@
 import httpx
 import pytest
 
+from app.integrations import http
 from app.integrations.google import client as google
 
 
@@ -108,4 +109,4 @@ def test_waits_never_exceed_the_limit(responses: list, no_retry_waits: list[floa
 
     google.get_event("token", "evt")
 
-    assert no_retry_waits == [google._MAX_DELAY_SECONDS]
+    assert no_retry_waits == [http.MAX_DELAY_SECONDS]

@@ -226,8 +226,9 @@ export default function TodayPage() {
                 'No hay reuniones ni tareas para hoy.'
               ) : (
                 <>
-                  No hay tareas para hoy. <Link to="/connections">Conecta tu cuenta de Google</Link>{' '}
-                  para ver tus reuniones.
+                  No hay tareas para hoy.{' '}
+                  <Link to="/connections">Conecta tu cuenta de Google o de Microsoft</Link> para ver
+                  tus reuniones.
                 </>
               )}
             </p>

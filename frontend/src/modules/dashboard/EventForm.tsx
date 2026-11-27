@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 
 import { ApiError } from '../../services/apiClient'
 import type { CalendarAccountResult, CalendarEventInput } from '../../types/calendar'
+import { calendarAppLabel } from '../connections/labels'
 
 const MAX_TITLE_LENGTH = 200
 const HOUR_MS = 3_600_000
@@ -9,7 +10,7 @@ const HOUR_MS = 3_600_000
 const ERROR_MESSAGES: Record<string, string> = {
   missing_permission: 'La cuenta no tiene permiso para crear eventos. Dalo en Conexiones.',
   needs_reauth: 'La cuenta requiere reconexión. Reconéctala en Conexiones.',
-  provider_unavailable: 'Google Calendar no está disponible en este momento. Inténtalo más tarde.',
+  provider_unavailable: 'El calendario no está disponible en este momento. Inténtalo más tarde.',
 }
 
 /** Formats a date as the value of a datetime-local input (local time). */
@@ -178,8 +179,11 @@ export default function EventForm({ accounts, onSubmit, onCancel }: EventFormPro
       />
       <div className="task-form-row">
         <span className="muted">
-          Se crea en Google Calendar
-          {accounts.length === 1 ? ` (${accounts[0].account_email})` : ''}, sin invitados.
+          Se crea en{' '}
+          {accounts.length === 1
+            ? `${calendarAppLabel(accounts[0].provider)} (${accounts[0].account_email})`
+            : 'el calendario elegido'}
+          , sin invitados.
         </span>
         <span className="task-form-actions">
           <button type="button" className="button-secondary" onClick={onCancel}>

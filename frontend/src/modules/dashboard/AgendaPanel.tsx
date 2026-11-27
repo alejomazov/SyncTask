@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { calendarService } from '../../services/calendarService'
+import { calendarAppLabel } from '../connections/labels'
 import type {
   CalendarEvent,
   CalendarEventInput,
@@ -133,7 +134,7 @@ export default function AgendaPanel() {
             <>
               {' '}
               <a href={created.html_link} target="_blank" rel="noreferrer">
-                Abrir en Google Calendar
+                Abrir en {calendarAppLabel(created.provider)}
               </a>
             </>
           )}
@@ -150,7 +151,8 @@ export default function AgendaPanel() {
       {data !== null && data.accounts.length === 0 && (
         <p className="muted">
           Aún no tienes cuentas conectadas.{' '}
-          <Link to="/connections">Conecta tu cuenta de Google</Link> para ver tu agenda.
+          <Link to="/connections">Conecta tu cuenta de Google o de Microsoft</Link> para ver tu
+          agenda.
         </p>
       )}
 

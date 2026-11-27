@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
-from app.integrations.google.client import GoogleError
+from app.integrations.http import ProviderAPIError
 from app.models.connected_account import ConnectedAccount
 from app.models.interaction import ActionStatus
 from app.models.task import Task, TaskStatus
@@ -100,7 +100,7 @@ def edited_event(
         raise ActionRejectedError("event_not_found") from exc
     except connections.ReauthorizationRequiredError as exc:
         raise ActionRejectedError("needs_reauth") from exc
-    except GoogleError as exc:
+    except ProviderAPIError as exc:
         raise ActionRejectedError("provider_unavailable") from exc
     if not event.editable:
         raise ActionRejectedError("event_not_editable")
@@ -309,7 +309,7 @@ def execute(
         return {
             "note": _UNTRUSTED_NOTE
             if found_mail.accounts
-            else "The user has no connected Google accounts.",
+            else "The user has no connected accounts.",
             "emails": [_email_payload(message) for message in found_mail.messages],
             "accounts": [
                 {"account": account.account_email, "error": account.error}
@@ -330,7 +330,7 @@ def execute(
             return {"error": "missing_permission"}
         except connections.ReauthorizationRequiredError:
             return {"error": "needs_reauth"}
-        except GoogleError:
+        except ProviderAPIError:
             return {"error": "provider_unavailable"}
         return {
             "note": _UNTRUSTED_NOTE,
@@ -357,7 +357,7 @@ def execute(
             )
         except connections.ReauthorizationRequiredError as exc:
             raise ActionRejectedError("needs_reauth") from exc
-        except GoogleError as exc:
+        except ProviderAPIError as exc:
             raise ActionRejectedError("provider_unavailable") from exc
         audit.record(
             db,
@@ -398,7 +398,7 @@ def execute(
             raise ActionRejectedError("event_not_editable") from exc
         except connections.ReauthorizationRequiredError as exc:
             raise ActionRejectedError("needs_reauth") from exc
-        except GoogleError as exc:
+        except ProviderAPIError as exc:
             raise ActionRejectedError("provider_unavailable") from exc
         audit.record(
             db,

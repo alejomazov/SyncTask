@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     google_redirect_uri: str = "http://localhost:8000/integrations/google/callback"
     microsoft_client_id: str = ""
     microsoft_client_secret: str = ""
+    microsoft_redirect_uri: str = "http://localhost:8000/integrations/microsoft/callback"
+    # "common" accepts personal and work or school accounts.
+    microsoft_tenant: str = "common"
 
     @computed_field
     @property

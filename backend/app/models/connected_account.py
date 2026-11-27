@@ -6,12 +6,14 @@ from sqlalchemy import DateTime, ForeignKey, String, Text, UniqueConstraint, Uui
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
-from app.integrations.google.client import CALENDAR_EVENTS_SCOPE, GMAIL_READONLY_SCOPE
+from app.integrations.google import client as google
+from app.integrations.microsoft import client as microsoft
 from app.models.user import User
 
 
 class Provider(StrEnum):
     GOOGLE = "google"
+    MICROSOFT = "microsoft"
 
 
 class ConnectionStatus(StrEnum):
@@ -54,9 +56,13 @@ class ConnectedAccount(Base):
     @property
     def mail_enabled(self) -> bool:
         """Whether the user granted the permission to read the mail of this account."""
-        return GMAIL_READONLY_SCOPE in self.scopes.split()
+        if self.provider == Provider.MICROSOFT.value:
+            return microsoft.MAIL_READ_SCOPE in self.scopes.split()
+        return google.GMAIL_READONLY_SCOPE in self.scopes.split()
 
     @property
     def calendar_write_enabled(self) -> bool:
-        """Whether the user granted the permission to create events in this account."""
-        return CALENDAR_EVENTS_SCOPE in self.scopes.split()
+        """Whether the user granted the permission to create and edit events in this account."""
+        if self.provider == Provider.MICROSOFT.value:
+            return microsoft.CALENDAR_WRITE_SCOPE in self.scopes.split()
+        return google.CALENDAR_EVENTS_SCOPE in self.scopes.split()
